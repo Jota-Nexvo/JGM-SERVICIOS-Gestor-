@@ -443,9 +443,14 @@
               </div>
             </div>
           </div>
+          <label class="check-row"><input type="checkbox" id="vf-installed"><span>Con instalación</span></label>
           <div class="form-stack" id="vf-credit-block">
             <div class="grid-2">
-              <div>
+              <div id="vf-paid-box" hidden>
+                <div class="field-label">Ya pagado</div>
+                <div class="paid-static mono" id="vf-paid">₲ 0</div>
+              </div>
+              <div id="vf-down-box">
                 <div class="field-label">Seña / entrega inicial</div>
                 <input id="vf-down" inputmode="numeric" autocomplete="off" class="mono-input" placeholder="0">
               </div>
@@ -489,15 +494,23 @@
           </div>
           <div class="grid-2">
             <div>
-              <div class="field-label">Precio de venta (₲)</div>
+              <div class="field-label">Precio público (₲)</div>
               <input id="prf-price" inputmode="numeric" autocomplete="off" class="mono-input" placeholder="1.900.000">
+            </div>
+            <div>
+              <div class="field-label">Revendedor (₲)</div>
+              <input id="prf-resale" inputmode="numeric" autocomplete="off" class="mono-input" placeholder="1.750.000">
             </div>
             <div>
               <div class="field-label">Venta mínima (₲)</div>
               <input id="prf-minprice" inputmode="numeric" autocomplete="off" class="mono-input" placeholder="1.700.000">
             </div>
+            <div>
+              <div class="field-label">Garantía (meses)</div>
+              <input type="number" id="prf-warranty" min="0" max="120" placeholder="0">
+            </div>
           </div>
-          <div class="set-hint">La <b>venta mínima</b> es tu techo de descuento: si en una venta ponés un precio más bajo, la app te avisa (pero te deja vender — vos decidís).</div>
+          <div class="set-hint">Al vender elegís precio <b>público</b> o <b>revendedor</b>. Si bajás de la <b>venta mínima</b>, la app te avisa y lo marca, pero te deja vender.</div>
           <div class="grid-2">
             <div>
               <div class="field-label">Avisar si quedan ≤</div>

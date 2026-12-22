@@ -50,6 +50,7 @@ También funciona abriendo `index.html` directamente en el navegador.
 - [ ] **Ficha de producto y control de salidas (2026-12, en curso, 7 etapas):** detalle en `CONTEXTO-PROYECTO.md`, sección 12.
   - [x] **Etapa 1 — Correcciones (v0.2.1):** aviso real cuando la memoria está llena, costo correcto al editar trabajos y borrar ventas, y clientes y productos con historial que se archivan en lugar de borrarse.
   - [x] **Etapa 2 — Ficha del producto (v0.2.2):** pestañas Resumen (unidades, vendido, costo, ganancia, precios, garantías y ficha técnica), Salidas (a quién se vendió, cuándo, precio, costo y ganancia) y Movimientos (entradas y salidas con saldo).
+  - [x] **Etapa 3 — Ventas y precios (v0.2.3):** precio público o revendedor en cada venta, descuento y marca «debajo del mínimo», editar una venta, marca «con instalación», número de serie opcional y garantía fija por producto.
 
 ## Seguridad
 

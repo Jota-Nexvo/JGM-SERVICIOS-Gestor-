@@ -139,9 +139,9 @@
       { id: 'e5', date: d(-2), category: 'Movilidad', subtype: '', amount: 120000, note: 'Flete del equipo', staffId: '', jobId: '', photos: [] }
     ];
     var products = [
-      { id: 'pr1', name: 'Motor sumergible 1.5 HP (ejemplo)', category: 'Motor', notes: '', photos: [], cost: 1250000, price: 1900000, minPrice: 1600000, stock: 4, minStock: 1, adjusts: [] },
-      { id: 'pr2', name: 'Bomba sumergible 1.5 HP (ejemplo)', category: 'Bomba', notes: '', photos: [], cost: 750000, price: 1200000, minPrice: 1000000, stock: 3, minStock: 1, adjusts: [{ id: 'aj1', date: d(-10), qty: 1, reason: 'Llegó con el cuerpo rajado' }] },
-      { id: 'pr3', name: 'Relé falta de fase (ejemplo)', category: 'Relé', notes: '', photos: [], cost: 125000, price: 220000, minPrice: 180000, stock: 1, minStock: 2, adjusts: [] }
+      { id: 'pr1', name: 'Motor sumergible 1.5 HP (ejemplo)', category: 'Motor', notes: '', photos: [], cost: 1250000, price: 1900000, resale: 1750000, minPrice: 1600000, warranty: 12, stock: 4, minStock: 1, adjusts: [] },
+      { id: 'pr2', name: 'Bomba sumergible 1.5 HP (ejemplo)', category: 'Bomba', notes: '', photos: [], cost: 750000, price: 1200000, resale: 1100000, minPrice: 1000000, warranty: 12, stock: 3, minStock: 1, adjusts: [{ id: 'aj1', date: d(-10), qty: 1, reason: 'Llegó con el cuerpo rajado' }] },
+      { id: 'pr3', name: 'Relé falta de fase (ejemplo)', category: 'Relé', notes: '', photos: [], cost: 125000, price: 220000, resale: 200000, minPrice: 180000, warranty: 6, stock: 1, minStock: 2, adjusts: [] }
     ];
     var purchases = [
       {
@@ -622,87 +622,156 @@
         esc(p.name + ' (quedan ' + (Number(p.stock) || 0) + ')') + '</option>';
     }).join('');
   }
-  function renderSoldItemRows(boxId, items, onChange) {
+  // Precio de lista según el tipo de venta; sin precio revendedor usa el público
+  function listPriceOf(p, type) {
+    if (!p) return 0;
+    return (type === 'resale' && Number(p.resale)) || Number(p.price) || 0;
+  }
+  // Datos que toma una fila al elegir un producto. listPrice y minPrice quedan
+  // congelados en la venta, así el descuento no cambia si después cambia la lista.
+  function setItemProduct(it, pid, type) {
+    var p = productById(pid);
+    it.productId = pid;
+    it.serials = '';
+    delete it.unitCost;
+    it.unitPrice = it.listPrice = listPriceOf(p, type);
+    it.minPrice = p ? Number(p.minPrice) || 0 : 0;
+    it.warrantyMonths = p ? Number(p.warranty) || 0 : 0;
+    return it;
+  }
+  function newSoldItem(pid, type) { return setItemProduct({ qty: 1 }, pid || '', type); }
+  // Fila de una venta ya guardada: `orig` permite volver al producto original
+  // sin perder el costo ni los precios que tenía congelados.
+  function editSoldItem(it) {
+    var row = {
+      productId: it.productId, qty: it.qty, unitPrice: it.unitPrice, unitCost: it.unitCost,
+      listPrice: it.listPrice, minPrice: it.minPrice,
+      warrantyMonths: it.warrantyMonths || 0, serials: (it.serials || []).join(', ')
+    };
+    row.orig = Object.assign({}, row);
+    return row;
+  }
+  function parseSerials(t) {
+    return String(t || '').split(/[,;\n]/).map(function (x) { return x.trim(); }).filter(Boolean);
+  }
+  // Dónde figura ya un número de serie (en otra venta o trabajo)
+  function serialUse(serial, pid, exceptId) {
+    var k = norm(serial), hit = null;
+    [state.data.sales, state.data.jobs].forEach(function (list) {
+      (list || []).forEach(function (x) {
+        if (x.id === exceptId) return;
+        (x.items || []).forEach(function (it) {
+          if (it.productId === pid && (it.serials || []).some(function (y) { return norm(y) === k; })) hit = x;
+        });
+      });
+    });
+    return hit;
+  }
+  function serialWarning(it, form) {
+    var list = parseSerials(it.serials), seen = {}, i;
+    if (list.length > (Number(it.qty) || 0)) return 'Hay más series (' + list.length + ') que unidades.';
+    (form.items || []).forEach(function (o) {
+      if (o.productId === it.productId) parseSerials(o.serials).forEach(function (x) { seen[norm(x)] = (seen[norm(x)] || 0) + 1; });
+    });
+    for (i = 0; i < list.length; i++) {
+      if (seen[norm(list[i])] > 1) return 'La serie ' + list[i] + ' está repetida acá.';
+      var x = serialUse(list[i], it.productId, form.id);
+      if (x) return 'La serie ' + list[i] + ' ya figura vendida a ' + clientName(x.clientId) + ' el ' + dd(x.date) + '.';
+    }
+    return '';
+  }
+  // form: { id, items, priceType: 'public' | 'resale' } — venta o trabajo
+  function renderSoldItemRows(boxId, form, onChange) {
     var box = document.getElementById(boxId);
-    if (!(items || []).length) {
+    var items = form.items || [];
+    if (!items.length) {
       box.innerHTML = '<div class="set-hint">Sin productos del stock en esta carga.</div>';
       return;
     }
-    // aviso de precio por debajo de la venta mínima del producto (avisa, no bloquea)
-    var minWarnHtml = function (it) {
-      var p = productById(it.productId);
-      var min = p ? Number(p.minPrice) || 0 : 0;
-      var below = min > 0 && (Number(it.unitPrice) || 0) > 0 && Number(it.unitPrice) < min;
-      return '<div class="si-min-warn"' + (below ? '' : ' hidden') + '>⚠ Debajo de tu venta mínima (' + esc(fmtG(min)) + ')</div>';
+    var type = form.priceType === 'resale' ? 'resale' : 'public';
+    var again = function () { renderSoldItemRows(boxId, form, onChange); onChange(); };
+    box.innerHTML = '<div class="segmented price-type" role="group" aria-label="Precio">' +
+      '<div data-si-type="public" class="' + (type === 'public' ? 'active' : '') + '">Precio público</div>' +
+      '<div data-si-type="resale" class="' + (type === 'resale' ? 'active' : '') + '">Revendedor</div></div>' +
+      items.map(function (it, i) {
+        return '<div class="sale-item">' +
+          '<div class="sale-item-top"><select data-si-prod="' + i + '" aria-label="Producto">' + productOptionsStock(it.productId) + '</select>' +
+          '<button type="button" class="bu-rm" data-si-rm="' + i + '" aria-label="Quitar">✕</button></div>' +
+          '<div class="sale-item-grid">' +
+          '<label>Cant.<input type="number" min="1" max="999" value="' + esc(String(it.qty || 1)) + '" data-si-qty="' + i + '"></label>' +
+          '<label>Precio c/u (₲)<input inputmode="numeric" class="mono-input" value="' + (it.unitPrice ? esc(dots(it.unitPrice)) : '') + '" placeholder="0" data-si-price="' + i + '"></label>' +
+          '<label>Garantía (meses)<input type="number" min="0" max="120" value="' + esc(String(it.warrantyMonths || 0)) + '" placeholder="0" data-si-war="' + i + '"></label>' +
+          '</div><label class="si-serial">N.º de serie (opcional)<input type="text" autocomplete="off" maxlength="400" value="' + esc(it.serials || '') + '" placeholder="Si son varios, separalos con coma" data-si-ser="' + i + '"></label>' +
+          '<div class="si-list"></div><div class="si-min-warn" data-w="min" hidden></div><div class="si-min-warn" data-w="ser" hidden></div></div>';
+      }).join('');
+    var rows = box.querySelectorAll('.sale-item');
+    // avisos de cada fila: descuento sobre lista, mínimo y serie (avisan, no bloquean)
+    var hints = function () {
+      items.forEach(function (it, i) {
+        var p = productById(it.productId), el = rows[i];
+        var price = Number(it.unitPrice) || 0, list = Number(it.listPrice) || 0;
+        var min = it.minPrice != null ? Number(it.minPrice) || 0 : p ? Number(p.minPrice) || 0 : 0;
+        var t = '';
+        if (list) {
+          t = 'Lista ' + fmtG(list);
+          if (price && price < list) t += ' · descuento ' + fmtG(list - price) + ' (' + Math.round((list - price) / list * 100) + '%)';
+        }
+        if (type === 'resale' && p && !Number(p.resale)) t += (t ? ' · ' : '') + 'sin precio revendedor cargado';
+        el.querySelector('.si-list').textContent = t;
+        var show = function (k, msg) { var w = el.querySelector('[data-w="' + k + '"]'); w.hidden = !msg; w.textContent = msg ? '⚠ ' + msg : ''; };
+        show('min', min > 0 && price > 0 && price < min ? 'Debajo de tu venta mínima (' + fmtG(min) + ')' : '');
+        show('ser', serialWarning(it, form));
+      });
     };
-    box.innerHTML = items.map(function (it, i) {
-      return '<div class="sale-item">' +
-        '<div class="sale-item-top"><select data-si-prod="' + i + '">' + productOptionsStock(it.productId) + '</select>' +
-        '<button type="button" class="bu-rm" data-si-rm="' + i + '">✕</button></div>' +
-        '<div class="sale-item-grid">' +
-        '<label>Cant.<input type="number" min="1" max="999" value="' + esc(String(it.qty || 1)) + '" data-si-qty="' + i + '"></label>' +
-        '<label>Precio c/u (₲)<input inputmode="numeric" class="mono-input" value="' + (it.unitPrice ? esc(dots(it.unitPrice)) : '') + '" placeholder="0" data-si-price="' + i + '"></label>' +
-        '<label>Garantía (meses)<input type="number" min="0" max="120" value="' + esc(String(it.warrantyMonths || 0)) + '" placeholder="0" data-si-war="' + i + '"></label>' +
-        '</div>' + minWarnHtml(it) + '</div>';
-    }).join('');
-    var refreshMinWarn = function (rowEl, it) {
-      var p = productById(it.productId);
-      var min = p ? Number(p.minPrice) || 0 : 0;
-      var below = min > 0 && (Number(it.unitPrice) || 0) > 0 && Number(it.unitPrice) < min;
-      var w = rowEl.querySelector('.si-min-warn');
-      if (w) {
-        w.hidden = !below;
-        if (below) w.textContent = '⚠ Debajo de tu venta mínima (' + fmtG(min) + ')';
-      }
-    };
+    hints();
+    box.querySelectorAll('[data-si-type]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var next = el.getAttribute('data-si-type');
+        if (next === type) return;
+        form.priceType = next;
+        items.forEach(function (it) {
+          var p = productById(it.productId);
+          if (!p) return;
+          var before = it.listPrice != null ? Number(it.listPrice) : listPriceOf(p, type);
+          var price = Number(it.unitPrice) || 0;
+          it.listPrice = listPriceOf(p, next);
+          it.minPrice = Number(p.minPrice) || 0;
+          if (!price || price === before) it.unitPrice = it.listPrice; // un precio escrito a mano no se pisa
+        });
+        again();
+      });
+    });
     box.querySelectorAll('[data-si-rm]').forEach(function (el) {
       el.addEventListener('click', function () {
         items.splice(Number(el.getAttribute('data-si-rm')), 1);
-        renderSoldItemRows(boxId, items, onChange);
-        onChange();
+        again();
       });
     });
     box.querySelectorAll('[data-si-prod]').forEach(function (el) {
       el.addEventListener('change', function () {
         var it = items[Number(el.getAttribute('data-si-prod'))];
-        it.productId = el.value;
-        // el costo es el del producto elegido; solo se conserva el congelado
-        // si se vuelve al producto original de esa fila
-        if (it.orig && it.orig.productId === el.value) it.unitCost = it.orig.unitCost;
-        else delete it.unitCost;
-        var p = productById(el.value);
-        // al elegir producto, sugerir su precio de venta del catálogo
-        if (p && p.price) {
-          it.unitPrice = Number(p.price) || 0;
-          renderSoldItemRows(boxId, items, onChange);
-        } else {
-          refreshMinWarn(el.closest('.sale-item'), it);
-        }
-        onChange();
+        if (it.orig && it.orig.productId === el.value) Object.assign(it, it.orig, { qty: it.qty });
+        else setItemProduct(it, el.value, type);
+        again();
       });
     });
-    box.querySelectorAll('[data-si-qty]').forEach(function (el) {
-      el.addEventListener('input', function () {
-        items[Number(el.getAttribute('data-si-qty'))].qty = Number(el.value) || 0;
-        onChange();
+    var onInput = function (attr, fn) {
+      box.querySelectorAll('[' + attr + ']').forEach(function (el) {
+        el.addEventListener('input', function () {
+          fn(items[Number(el.getAttribute(attr))], el);
+          hints();
+          onChange();
+        });
       });
+    };
+    onInput('data-si-qty', function (it, el) { it.qty = Number(el.value) || 0; });
+    onInput('data-si-price', function (it, el) {
+      var n = parseMoney(el.value);
+      el.value = n ? dots(n) : '';
+      it.unitPrice = n;
     });
-    box.querySelectorAll('[data-si-price]').forEach(function (el) {
-      el.addEventListener('input', function () {
-        var n = parseMoney(el.value);
-        el.value = n ? dots(n) : '';
-        var it = items[Number(el.getAttribute('data-si-price'))];
-        it.unitPrice = n;
-        refreshMinWarn(el.closest('.sale-item'), it);
-        onChange();
-      });
-    });
-    box.querySelectorAll('[data-si-war]').forEach(function (el) {
-      el.addEventListener('input', function () {
-        items[Number(el.getAttribute('data-si-war'))].warrantyMonths = Math.max(0, Number(el.value) || 0);
-        onChange();
-      });
-    });
+    onInput('data-si-war', function (it, el) { it.warrantyMonths = Math.max(0, Number(el.value) || 0); });
+    onInput('data-si-ser', function (it, el) { it.serials = el.value; });
   }
   // Valida filas y controla stock disponible. extraStock: unidades que se
   // devolverían primero (al editar un trabajo, las de sus items originales).
@@ -714,6 +783,7 @@
       if (!it.productId) return { error: 'Elegí el producto en todas las filas.' };
       if (!(Number(it.qty) > 0)) return { error: 'Cargá la cantidad en todas las filas.' };
       if (!(Number(it.unitPrice) > 0)) return { error: 'Cargá el precio de venta en todas las filas.' };
+      if (parseSerials(it.serials).length > Number(it.qty)) return { error: 'Cargaste más números de serie que unidades.' };
       wanted[it.productId] = (wanted[it.productId] || 0) + Number(it.qty);
     }
     var bad = null;
@@ -728,7 +798,7 @@
     return {
       items: items.map(function (it) {
         var p = productById(it.productId);
-        return {
+        var out = {
           productId: it.productId,
           qty: Number(it.qty),
           unitPrice: Number(it.unitPrice),
@@ -736,6 +806,12 @@
           unitCost: it.unitCost != null ? Number(it.unitCost) : (p ? Number(p.cost) || 0 : 0),
           warrantyMonths: Number(it.warrantyMonths) || 0
         };
+        // opcionales: en ventas anteriores a la v0.2.3 no existen
+        if (Number(it.listPrice)) out.listPrice = Number(it.listPrice);
+        if (Number(it.minPrice)) out.minPrice = Number(it.minPrice);
+        var ser = parseSerials(it.serials);
+        if (ser.length) out.serials = ser;
+        return out;
       })
     };
   }
@@ -792,6 +868,7 @@
       dues: [],
       dueNew: addDaysIso(todayIso(), 30),
       credit: true,
+      priceType: 'public',
       items: []
     };
     document.getElementById('jf-title').textContent = 'Nuevo trabajo';
@@ -804,10 +881,7 @@
     openJobModalCommon();
   }
   function openEditJob(j) {
-    var items = (j.items || []).map(function (it) {
-      return { productId: it.productId, qty: it.qty, unitPrice: it.unitPrice, unitCost: it.unitCost, warrantyMonths: it.warrantyMonths || 0,
-        orig: { productId: it.productId, unitCost: it.unitCost } };
-    });
+    var items = (j.items || []).map(editSoldItem);
     var labor = Math.max(0, (Number(j.price) || 0) - soldItemsTotal(items));
     jForm = {
       id: j.id,
@@ -817,6 +891,7 @@
       dues: (j.dueDates || []).filter(function (x) { return !x.done; }).map(function (x) { return { id: x.id, date: x.date }; }),
       dueNew: addDaysIso(todayIso(), 30),
       credit: !!j.credit,
+      priceType: j.priceType || 'public',
       items: items
     };
     document.getElementById('jf-title').textContent = 'Editar trabajo';
@@ -887,7 +962,7 @@
       });
     });
     // productos vendidos dentro del trabajo
-    renderSoldItemRows('jf-items', jForm.items, updateJobPreview);
+    renderSoldItemRows('jf-items', jForm, updateJobPreview);
     updateJobPreview();
   }
   function jobFormTotal() {
@@ -940,6 +1015,7 @@
         replaceSoldItems(d, j.items, items);
         j.category = jForm.category; j.desc = desc; j.date = date; j.price = price; j.credit = credit; j.remind = remind;
         j.items = items;
+        if (jForm.priceType === 'resale' && items.length) j.priceType = 'resale'; else delete j.priceType;
         var done = (j.dueDates || []).filter(function (x) { return x.done; });
         j.dueDates = credit ? done.concat(dues.map(function (x) { return { id: x.id || uid(), date: x.date, done: false }; })) : done;
         recomputeDone(j);
@@ -947,13 +1023,15 @@
         var payments = [];
         if (credit && down > 0) payments.push({ id: uid(), amount: down, date: date, note: 'Seña' });
         applySoldItems(d, items, -1);
-        d.jobs.push({
+        var job = {
           id: uid(), clientId: cid, category: jForm.category, desc: desc, date: date, price: price,
           credit: credit, remind: remind, payments: payments,
           dueDates: credit ? dues.map(function (x) { return { id: uid(), date: x.date, done: false }; }) : [],
           items: items,
           photos: []
-        });
+        };
+        if (jForm.priceType === 'resale' && items.length) job.priceType = 'resale';
+        d.jobs.push(job);
       }
     });
     if (isNew) {
@@ -973,7 +1051,7 @@
     document.getElementById('vf-contado').classList.toggle('active', !vForm.credit);
     document.getElementById('vf-credito').classList.toggle('active', vForm.credit);
     document.getElementById('vf-credit-block').style.display = vForm.credit ? '' : 'none';
-    renderSoldItemRows('vf-items', vForm.items, updateSalePreview);
+    renderSoldItemRows('vf-items', vForm, updateSalePreview);
     updateSalePreview();
   }
   function updateSalePreview() {
@@ -981,36 +1059,53 @@
     document.getElementById('vf-total').textContent = fmtG(total);
     var saldoBox = document.getElementById('vf-saldo-box');
     saldoBox.hidden = !vForm.credit;
-    if (vForm.credit) {
-      var down = parseMoney(document.getElementById('vf-down').value);
-      document.getElementById('vf-saldo').textContent = fmtG(Math.max(0, total - down));
-    }
+    var paid = saleFormPaid();
+    if (vForm.credit) document.getElementById('vf-saldo').textContent = fmtG(Math.max(0, total - paid));
+    vForm.overOk = false; // cambió algo: si queda pagado de más, se vuelve a confirmar
+    document.getElementById('vf-err').hidden = true;
+  }
+  // Lo ya cobrado: los pagos de la venta que se edita, o la seña que se carga
+  function saleFormPaid() {
+    if (vForm.paid) return vForm.paid;
+    return vForm.credit ? parseMoney(document.getElementById('vf-down').value) : 0;
   }
   function openSaleModal(opts) {
     opts = opts || {};
-    if (!activeProducts().length) {
+    var s = opts.sale || null; // editar una venta guardada
+    if (!s && !activeProducts().length) {
       toast('Primero cargá productos en el catálogo de Stock.');
       return;
     }
-    if (!activeClients().length) {
+    if (!s && !activeClients().length) {
       toast('Primero cargá al cliente — las ventas siempre van con cliente por la garantía.');
       openClientModal(null);
       return;
     }
-    var first = opts.productId ? productById(opts.productId) : null;
-    vForm = {
-      clientId: opts.clientId || '',
-      credit: false,
-      items: [{ productId: opts.productId || '', qty: 1, unitPrice: first ? (Number(first.price) || 0) : 0, warrantyMonths: 0 }]
+    var dues = s ? (s.dueDates || []).slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; }) : [];
+    var due = dues.find(function (x) { return !x.done; }) || dues[0] || null;
+    vForm = s ? {
+      id: s.id, clientId: s.clientId, credit: !!s.credit, priceType: s.priceType || 'public',
+      items: (s.items || []).map(editSoldItem), dueId: due ? due.id : null,
+      paid: (s.payments || []).reduce(function (a, p) { return a + (Number(p.amount) || 0); }, 0)
+    } : {
+      id: null, clientId: opts.clientId || '', credit: false, priceType: 'public', paid: 0,
+      items: [newSoldItem(opts.productId, 'public')]
     };
+    document.getElementById('vf-title').textContent = s ? 'Editar venta' : 'Vender producto';
+    document.getElementById('vf-save').textContent = s ? 'Guardar cambios' : 'Guardar venta';
+    document.getElementById('vf-installed').checked = !!(s && s.installed);
+    // con pagos ya cargados no hay seña: se corrigen desde la ficha del cliente
+    document.getElementById('vf-down-box').hidden = vForm.paid > 0;
+    document.getElementById('vf-paid-box').hidden = !(vForm.paid > 0);
+    document.getElementById('vf-paid').textContent = fmtG(vForm.paid);
     var sel = document.getElementById('vf-client');
     sel.innerHTML = '<option value="">Elegir cliente…</option>' + clientsForSelect(vForm.clientId)
       .sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); })
       .map(function (c) { return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>'; }).join('');
     sel.value = vForm.clientId || '';
-    document.getElementById('vf-date').value = todayIso();
+    document.getElementById('vf-date').value = s ? s.date : todayIso();
     document.getElementById('vf-down').value = '';
-    document.getElementById('vf-due').value = addDaysIso(todayIso(), 30);
+    document.getElementById('vf-due').value = due ? due.date : s && s.credit ? '' : addDaysIso(todayIso(), 30);
     var err = document.getElementById('vf-err');
     err.hidden = true;
     err.textContent = '';
@@ -1025,31 +1120,65 @@
     var cid = document.getElementById('vf-client').value;
     if (!cid) { showErr('Elegí el cliente — la fecha de venta queda ligada a él para la garantía.'); return; }
     if (!(vForm.items || []).length) { showErr('Agregá al menos un producto.'); return; }
-    var checked = validateSoldItems(vForm.items, null);
+    var old = vForm.id ? (state.data.sales || []).find(function (x) { return x.id === vForm.id; }) : null;
+    if (vForm.id && !old) { showErr('Esta venta ya no existe.'); return; }
+    var extraStock = {}; // al editar, primero se "devuelven" las unidades originales
+    ((old && old.items) || []).forEach(function (it) {
+      extraStock[it.productId] = (extraStock[it.productId] || 0) + (Number(it.qty) || 0);
+    });
+    var checked = validateSoldItems(vForm.items, extraStock);
     if (checked.error) { showErr(checked.error); return; }
     var items = checked.items;
     var total = soldItemsTotal(items);
     if (total <= 0) { showErr('Cargá el precio de venta.'); return; }
     var date = document.getElementById('vf-date').value || todayIso();
     var credit = vForm.credit;
-    var down = credit ? parseMoney(document.getElementById('vf-down').value) : 0;
+    var hasPays = vForm.paid > 0;
+    var down = credit && !hasPays ? parseMoney(document.getElementById('vf-down').value) : 0;
     if (down > total) { showErr('La seña no puede superar el total.'); return; }
+    if (credit && hasPays && total < vForm.paid && !vForm.overOk) {
+      vForm.overOk = true;
+      showErr('El total (' + fmtG(total) + ') queda por debajo de lo ya pagado (' + fmtG(vForm.paid) + '). Si está bien, tocá Guardar otra vez.');
+      return;
+    }
     var due = credit ? document.getElementById('vf-due').value : '';
-    var sale = {
-      id: uid(), clientId: cid, date: date, credit: credit,
-      items: items,
-      payments: credit && down > 0 ? [{ id: uid(), amount: down, date: date, note: 'Seña' }] : [],
-      dueDates: credit && due && down < total ? [{ id: uid(), date: due, done: false }] : []
+    var installed = document.getElementById('vf-installed').checked;
+    var fill = function (x) {
+      x.clientId = cid; x.date = date; x.credit = credit; x.items = items;
+      if (vForm.priceType === 'resale') x.priceType = 'resale'; else delete x.priceType;
+      if (installed) x.installed = true; else delete x.installed;
+      if (down > 0) x.payments.push({ id: uid(), amount: down, date: date, note: 'Seña' });
     };
     mutate(function (d) {
+      if (old) {
+        var s = d.sales.find(function (x) { return x.id === old.id; });
+        s.payments = s.payments || [];
+        s.dueDates = s.dueDates || [];
+        replaceSoldItems(d, s.items, items);
+        fill(s);
+        if (credit) {
+          var dx = s.dueDates.find(function (x) { return x.id === vForm.dueId; });
+          if (dx && due) dx.date = due;
+          else if (dx) s.dueDates = s.dueDates.filter(function (x) { return x !== dx; });
+          else if (due && salePaid(s) < total) s.dueDates.push({ id: uid(), date: due, done: false });
+        }
+        recomputeSaleDone(s);
+        return;
+      }
+      var sale = { id: uid(), payments: [], dueDates: credit && due && down < total ? [{ id: uid(), date: due, done: false }] : [] };
+      fill(sale);
       applySoldItems(d, items, -1);
       d.sales.push(sale);
       recomputeSaleDone(sale);
     });
-    absorbOverlay(saleModalEl);
-    goClient(cid);
     vib(30);
-    toast(credit ? 'Venta a crédito registrada — la vas a ver en Cobros.' : 'Venta registrada.');
+    if (old && state.view === 'cliente' && state.clientId === cid) {
+      closeSaleModal();
+    } else {
+      absorbOverlay(saleModalEl);
+      goClient(cid);
+    }
+    toast(old ? 'Venta actualizada.' : credit ? 'Venta a crédito registrada — la vas a ver en Cobros.' : 'Venta registrada.');
   }
   // Borrar una venta = deshacerla: las unidades vuelven al stock
   function delSale(id) {
@@ -1500,7 +1629,10 @@
           delta: -qty, qty: qty, price: price, cost: cost, total: qty * price, profit: qty * (price - cost),
           credit: !!doc.credit, debt: via === 'job' ? jobBalance(doc) : saleBalance(doc),
           whole: via === 'sale' && doc.items.length === 1, // la deuda es solo de este producto
-          installed: via === 'job', desc: via === 'job' ? (doc.desc || '') : '',
+          installed: via === 'job' || !!doc.installed,
+          list: Number(it.listPrice) || 0, below: !!it.minPrice && price < Number(it.minPrice),
+          discount: Math.max(0, (Number(it.listPrice) || 0) - price) * qty,
+          resale: doc.priceType === 'resale', serials: it.serials || [], desc: via === 'job' ? (doc.desc || '') : '',
           warranty: warrantyInfo(doc.date, it.warrantyMonths)
         });
       });
@@ -1524,7 +1656,7 @@
       moves: moves, sales: sales, transit: transit, lastBuy: lastBuy, diff: bal,
       entered: sum(moves.filter(function (m) { return m.kind === 'buy'; }), 'qty'),
       out: out, lost: sum(moves.filter(function (m) { return m.kind === 'adjust'; }), 'qty'),
-      revenue: revenue, profit: profit, costOut: revenue - profit,
+      revenue: revenue, profit: profit, discount: sum(sales, 'discount'), costOut: revenue - profit,
       noCost: sum(sales.filter(function (m) { return !m.cost; }), 'qty'),
       margin: revenue > 0 ? Math.round(profit / revenue * 100) : 0,
       avg: out ? revenue / out : 0,
@@ -1597,6 +1729,8 @@
     document.getElementById('prf-save').textContent = p ? 'Guardar cambios' : 'Guardar producto';
     document.getElementById('prf-name').value = p ? p.name : '';
     document.getElementById('prf-price').value = p && p.price ? dots(p.price) : '';
+    document.getElementById('prf-resale').value = p && p.resale ? dots(p.resale) : '';
+    document.getElementById('prf-warranty').value = p && p.warranty ? String(p.warranty) : '';
     document.getElementById('prf-minprice').value = p && p.minPrice ? dots(p.minPrice) : '';
     document.getElementById('prf-min').value = p ? String(p.minStock || 0) : '1';
     document.getElementById('prf-notes').value = p ? (p.notes || '') : '';
@@ -1614,14 +1748,19 @@
   function closeProductModal() { if (!prodModalEl.hidden) { prodModalEl.hidden = true; histConsume(); } }
   function submitProduct() {
     var name = document.getElementById('prf-name').value.trim();
-    if (!name) {
+    var fail = function (m) {
       var err = document.getElementById('prf-err');
-      err.textContent = 'El nombre es obligatorio.';
+      err.textContent = m;
       err.hidden = false;
-      return;
-    }
+    };
+    if (!name) { fail('El nombre es obligatorio.'); return; }
     var price = parseMoney(document.getElementById('prf-price').value);
+    var resale = parseMoney(document.getElementById('prf-resale').value);
     var minPrice = parseMoney(document.getElementById('prf-minprice').value);
+    if (resale && price && resale > price) { fail('El precio revendedor no puede superar al público.'); return; }
+    if (minPrice && resale && minPrice > resale) { fail('La venta mínima no puede superar al precio revendedor.'); return; }
+    if (minPrice && price && minPrice > price) { fail('La venta mínima no puede superar al precio público.'); return; }
+    var warranty = Math.max(0, Math.min(120, Math.round(Number(document.getElementById('prf-warranty').value) || 0)));
     var minStock = Math.max(0, Math.min(999, Number(document.getElementById('prf-min').value) || 0));
     var notes = document.getElementById('prf-notes').value;
     var spec = {};
@@ -1634,10 +1773,10 @@
     mutate(function (d) {
       if (prForm.id) {
         var p = d.products.find(function (x) { return x.id === prForm.id; });
-        if (p) { p.name = name; p.category = prForm.category; p.price = price; p.minPrice = minPrice; p.minStock = minStock; p.notes = notes; p.spec = spec; }
+        if (p) { p.name = name; p.category = prForm.category; p.price = price; p.minPrice = minPrice; p.minStock = minStock; p.notes = notes; p.spec = spec; p.resale = resale; p.warranty = warranty; }
       } else {
         newId = uid();
-        d.products.push({ id: newId, name: name, category: prForm.category, notes: notes, spec: spec, photos: [], cost: 0, price: price, minPrice: minPrice, stock: 0, minStock: minStock, adjusts: [] });
+        d.products.push({ id: newId, name: name, category: prForm.category, notes: notes, spec: spec, photos: [], cost: 0, price: price, resale: resale, warranty: warranty, minPrice: minPrice, stock: 0, minStock: minStock, adjusts: [] });
       }
     });
     if (isNew && newId) {
@@ -2378,6 +2517,10 @@
     return '<span class="due-chip" style="background:' + bg + ';color:' + fg + ';">' + esc(label) + '</span>';
   }
 
+  function serialLineHtml(it) {
+    var l = it.serials || [];
+    return l.length ? '<div class="serial-line">' + esc((l.length > 1 ? 'Series: ' : 'Serie: ') + l.join(', ')) + '</div>' : '';
+  }
   function jobCardHtml(j) {
     var paid = jobPaid(j), bal = jobBalance(j);
     var isPaid = j.credit ? bal <= 0 : true;
@@ -2398,7 +2541,7 @@
       var w = warrantyInfo(j.date, it.warrantyMonths);
       html += '<div class="sale-line"><span class="sale-line-name">🛒 ' +
         esc((p ? p.name : '(producto eliminado)') + (it.qty > 1 ? ' × ' + it.qty : '')) + '</span>' +
-        '<span class="sale-line-price mono">' + esc(fmtG((Number(it.qty) || 0) * (Number(it.unitPrice) || 0))) + '</span></div>';
+        '<span class="sale-line-price mono">' + esc(fmtG((Number(it.qty) || 0) * (Number(it.unitPrice) || 0))) + '</span></div>' + serialLineHtml(it);
       if (w) {
         html += '<div class="warranty-chip ' + (w.active ? 'ok' : 'off') + '">' +
           (w.active ? '🛡 Garantía vigente hasta ' + esc(dd(w.until)) : 'Garantía vencida el ' + esc(dd(w.until))) + '</div>';
@@ -2470,12 +2613,13 @@
       '<div class="job-head">' +
       '<div class="job-head-top"><span class="cat-pill sale">🛒 Venta</span>' +
       '<span class="job-date">' + esc(dd(s.date)) + '</span></div>';
+    if (s.installed) html += '<div class="out-chips"><span class="regd-chip inst">🔧 Con instalación</span></div>';
     (s.items || []).forEach(function (it) {
       var p = productById(it.productId);
       var w = warrantyInfo(s.date, it.warrantyMonths);
       html += '<div class="sale-line"><span class="sale-line-name">' +
         esc((p ? p.name : '(producto eliminado)') + (it.qty > 1 ? ' × ' + it.qty : '')) + '</span>' +
-        '<span class="sale-line-price mono">' + esc(fmtG((Number(it.qty) || 0) * (Number(it.unitPrice) || 0))) + '</span></div>';
+        '<span class="sale-line-price mono">' + esc(fmtG((Number(it.qty) || 0) * (Number(it.unitPrice) || 0))) + '</span></div>' + serialLineHtml(it);
       if (w) {
         html += '<div class="warranty-chip ' + (w.active ? 'ok' : 'off') + '">' +
           (w.active ? '🛡 Garantía vigente hasta ' + esc(dd(w.until)) : 'Garantía vencida el ' + esc(dd(w.until))) + '</div>';
@@ -2510,6 +2654,7 @@
       html += '<button type="button" class="btn-pay" data-sale-pay="' + esc(s.id) + '">+ Registrar pago</button>' +
         '<button type="button" class="btn-ghost" data-sale-post="' + esc(s.id) + '">' + (pendDues.length ? 'Posponer' : 'Fijar fecha') + '</button>';
     }
+    html += '<button type="button" class="btn-ghost" data-sale-edit="' + esc(s.id) + '">Editar</button>';
     html += '<button type="button" class="btn-ghost-danger" data-sale-del="' + esc(s.id) + '">' + delLbl + '</button></div>';
     html += '</div></div>';
     return html;
@@ -2683,6 +2828,12 @@
     });
     box.querySelectorAll('[data-sale-post]').forEach(function (el) {
       el.addEventListener('click', function () { openPostKind('sale', el.getAttribute('data-sale-post'), null); });
+    });
+    box.querySelectorAll('[data-sale-edit]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var s = payDebtor('sale', el.getAttribute('data-sale-edit'));
+        if (s) openSaleModal({ sale: s });
+      });
     });
     box.querySelectorAll('[data-sale-del]').forEach(function (el) {
       el.addEventListener('click', function () {
@@ -3778,17 +3929,18 @@
     } else html += '<div class="panel-empty">Todavía no vendiste este producto.</div>';
     html += '</div>';
 
-    var rows = [['Precio de lista', p.price ? fmtG(p.price) : '—'], ['Mínimo', p.minPrice ? fmtG(p.minPrice) : '—']];
+    var rows = [['Público', p.price ? fmtG(p.price) : '—'], ['Revendedor', p.resale ? fmtG(p.resale) : '—'], ['Mínimo', p.minPrice ? fmtG(p.minPrice) : '—']];
     if (mv.sales.length) rows = rows.concat([
       ['Último vendido', fmtG(mv.last.price)], ['Promedio vendido', fmtG(mv.avg)],
       ['Más alto', fmtG(mv.max)], ['Más bajo', fmtG(mv.min), p.minPrice && mv.min < p.minPrice ? 'red' : '']
     ]);
+    if (mv.discount) rows.push(['Descuentos dados', fmtG(mv.discount)]);
     html += '<div class="panel"><div class="panel-label">Precios por unidad</div>' + kvHtml(rows) + '</div>';
 
-    var crows = [['Costo promedio', p.cost ? fmtG(p.cost) : '—']];
+    var crows = [['Costo promedio', p.cost ? fmtG(p.cost) : '—'], ['Garantía', p.warranty ? p.warranty + (p.warranty === 1 ? ' mes' : ' meses') : 'Sin garantía']];
     if (mv.lastBuy) crows.push(['Última compra', dd(mv.lastBuy.date) + ' · ' + fmtG(mv.lastBuy.cost)]);
     if (mv.last) crows.push(['Última venta', dd(mv.last.date) + ' · ' + fmtG(mv.last.price)]);
-    html += '<div class="panel"><div class="panel-label">Costos y fechas</div>' + kvHtml(crows) + '</div>';
+    html += '<div class="panel"><div class="panel-label">Costo, garantía y fechas</div>' + kvHtml(crows) + '</div>';
 
     var actives = mv.sales.filter(function (x) { return x.warranty && x.warranty.active; })
       .sort(function (a, b) { return a.warranty.until < b.warranty.until ? -1 : 1; });
@@ -3838,6 +3990,8 @@
     html += mv.sales.slice().reverse().map(function (m) {
       var chips = '<span class="regd-chip ' + (m.credit ? 'cred">Crédito' : 'cont">Contado') + '</span>';
       if (m.installed) chips += '<span class="regd-chip inst">🔧 Instalado</span>';
+      if (m.resale) chips += '<span class="regd-chip inst">Revendedor</span>';
+      if (m.below) chips += '<span class="regd-chip debe">Debajo del mínimo</span>';
       if (m.debt > 0) chips += '<span class="regd-chip debe">' + esc((m.whole ? 'Debe ' : m.via === 'job' ? 'Trabajo entero: debe ' : 'Venta entera: debe ') + fmtG(m.debt)) + '</span>';
       else if (m.credit) chips += '<span class="regd-chip cont">Pagado</span>';
       return '<button type="button" class="out-card"' + openCliAttr(m.clientId) + '>' +
@@ -3846,8 +4000,11 @@
         '<span class="out-nums">' +
         '<span><i>Precio</i>' + esc((m.qty > 1 ? m.qty + ' × ' : '') + fmtG(m.price)) + '</span>' +
         '<span><i>Costo</i>' + esc(m.cost ? (m.qty > 1 ? m.qty + ' × ' : '') + fmtG(m.cost) : 'sin cargar') + '</span>' +
+        '<span><i>Lista</i>' + esc(m.list ? fmtG(m.list) : '—') + '</span>' +
+        '<span><i>Descuento</i>' + esc(!m.list ? '—' : m.discount ? fmtG(m.discount) + ' (' + Math.round((m.list - m.price) / m.list * 100) + '%)' : 'Sin descuento') + '</span>' +
         '<span><i>Total</i><b class="blue">' + esc(fmtG(m.total)) + '</b></span>' +
         '<span><i>Ganancia</i><b class="' + (m.profit < 0 ? 'red' : 'green') + '">' + esc(m.cost ? fmtGS(m.profit) : '—') + '</b></span></span>' +
+        (m.serials.length ? '<span class="out-line">' + esc((m.serials.length > 1 ? 'Series: ' : 'Serie: ') + m.serials.join(', ')) + '</span>' : '') +
         '<span class="out-chips">' + chips + '</span>' +
         (m.warranty ? '<span class="warranty-chip ' + (m.warranty.active ? 'ok">🛡 Garantía hasta ' : 'off">Garantía vencida el ') + esc(dd(m.warranty.until)) + '</span>' : '') +
         '</button>';
@@ -4412,7 +4569,7 @@
 
     // Pie con logo + versión
     html += '<div class="ajustes-footer"><img src="assets/jgm-logo.png" alt="JGM SERVICIOS">' +
-      '<span>Gestor de clientes, cobros y stock · v0.2.2</span></div>';
+      '<span>Gestor de clientes, cobros y stock · v0.2.3</span></div>';
 
     box.innerHTML = html;
 
@@ -4596,8 +4753,8 @@
   moneyInput(document.getElementById('jf-down'));
   document.getElementById('jf-down')._onMoney = updateJobPreview;
   document.getElementById('jf-add-item').addEventListener('click', function () {
-    jForm.items.push({ productId: '', qty: 1, unitPrice: 0, warrantyMonths: 0 });
-    renderSoldItemRows('jf-items', jForm.items, updateJobPreview);
+    jForm.items.push(newSoldItem('', jForm.priceType));
+    renderSoldItemRows('jf-items', jForm, updateJobPreview);
     updateJobPreview();
   });
 
@@ -4608,7 +4765,7 @@
   document.getElementById('vf-contado').addEventListener('click', function () { vForm.credit = false; renderSaleModalDynamic(); });
   document.getElementById('vf-credito').addEventListener('click', function () { vForm.credit = true; renderSaleModalDynamic(); });
   document.getElementById('vf-add-item').addEventListener('click', function () {
-    vForm.items.push({ productId: '', qty: 1, unitPrice: 0, warrantyMonths: 0 });
+    vForm.items.push(newSoldItem('', vForm.priceType));
     renderSaleModalDynamic();
   });
   document.getElementById('vf-add-both').addEventListener('click', function () {
@@ -4618,8 +4775,8 @@
         activeProducts().find(function (p) { return p.category === cat; });
     };
     var motor = byCat('Motor'), bomba = byCat('Bomba');
-    vForm.items.push({ productId: motor ? motor.id : '', qty: 1, unitPrice: motor ? (Number(motor.price) || 0) : 0, warrantyMonths: 0 });
-    vForm.items.push({ productId: bomba ? bomba.id : '', qty: 1, unitPrice: bomba ? (Number(bomba.price) || 0) : 0, warrantyMonths: 0 });
+    vForm.items.push(newSoldItem(motor && motor.id, vForm.priceType));
+    vForm.items.push(newSoldItem(bomba && bomba.id, vForm.priceType));
     renderSaleModalDynamic();
   });
   moneyInput(document.getElementById('vf-down'));
@@ -4690,8 +4847,9 @@
   document.getElementById('prf-save').addEventListener('click', submitProduct);
   document.getElementById('prf-name').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitProduct(); });
   moneyInput(document.getElementById('prf-price'));
+  moneyInput(document.getElementById('prf-resale'));
   moneyInput(document.getElementById('prf-minprice'));
-  clearErrOnInput(['prf-name'], 'prf-err');
+  clearErrOnInput(['prf-name', 'prf-price', 'prf-resale', 'prf-minprice'], 'prf-err');
 
   // modal compra
   purModalEl.addEventListener('click', function (e) { if (e.target === purModalEl) closePurchaseModal(); });

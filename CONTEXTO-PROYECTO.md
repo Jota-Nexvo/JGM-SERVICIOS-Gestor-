@@ -634,7 +634,7 @@ aprobación antes de seguir.**
 - [x] **2. Ficha del producto** (v0.2.2): pestañas Resumen / Salidas / Movimientos
       (kardex con saldo) y ficha técnica. `productMovements(id)` es la única
       fuente. Lo que no cuadre se muestra como «Diferencia sin registro».
-- [ ] **3. Ventas y precios**: precio revendedor, «con instalación», editar
+- [x] **3. Ventas y precios** (v0.2.3): precio revendedor, «con instalación», editar
       venta, descuento sobre lista (`listPrice`), serie opcional, garantía por
       producto.
 - [ ] **4. Stock y compras**: buscador y filtros, stock inicial, conteo físico,
@@ -702,3 +702,20 @@ aprobación antes de seguir.**
 - Corregido en `histConsume()`: `go(-n)` dispara un solo `popstate`. Antes, tras
   saltar dos pantallas, el siguiente «atrás» no hacía nada.
 - Cache del service worker → `jgm-gestor-v10`.
+
+### Etapa 3 — ventas y precios
+
+- `products[]`: `resale` (precio revendedor) y `warranty` (meses). Se valida
+  mínimo ≤ revendedor ≤ público.
+- `sales[]` y `jobs[]`: `priceType: 'resale'` (sin el campo = público).
+  `sales[].installed: true` = venta con instalación.
+- `items[]` suma campos opcionales congelados al vender: `listPrice`,
+  `minPrice` y `serials: []`. Las ventas anteriores no los tienen: en la ficha
+  se ve «—» y no se marcan.
+- `renderSoldItemRows(boxId, form, onChange)` recibe el formulario entero (venta
+  o trabajo). Cambiar Público/Revendedor no pisa un precio escrito a mano.
+  Mínimo y serie repetida avisan sin bloquear; más series que unidades sí bloquea.
+- **Editar venta**: `openSaleModal({ sale })`. Conserva pagos, costo y precios
+  congelados, mueve solo la diferencia de stock y permite cambiar el cliente. Si
+  el total queda por debajo de lo pagado, hay que tocar Guardar dos veces.
+- Cache del service worker → `jgm-gestor-v11`.
