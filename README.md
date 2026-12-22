@@ -47,13 +47,14 @@ También funciona abriendo `index.html` directamente en el navegador.
   - **Gastos y Personal**: categorías (viáticos con subtipo, pagos al personal ligados opcionalmente a un trabajo), foto de comprobante, listado de personales con total pagado.
   - **Finanzas**: caja real (entró − gastos − compras = flujo neto) y estado de resultados (ingresos − costo de lo vendido − mermas = margen bruto − gastos = resultado neto, con %), tarjetas Por cobrar / En stock / Pedidos en viaje, registro mensual con detalle.
   - **Navegación nueva**: barra inferior Inicio · Clientes · Cobros · Stock · Finanzas; Ajustes en el engranaje del header.
-- [ ] **Ficha de producto y control de salidas (2026-12, en curso, 7 etapas):** detalle en `CONTEXTO-PROYECTO.md`, sección 12.
+- [x] **Ficha de producto y control de salidas (2026-12, v0.3.0, 7 etapas):** detalle en `CONTEXTO-PROYECTO.md`, sección 12.
   - [x] **Etapa 1 — Correcciones (v0.2.1):** aviso real cuando la memoria está llena, costo correcto al editar trabajos y borrar ventas, y clientes y productos con historial que se archivan en lugar de borrarse.
   - [x] **Etapa 2 — Ficha del producto (v0.2.2):** pestañas Resumen (unidades, vendido, costo, ganancia, precios, garantías y ficha técnica), Salidas (a quién se vendió, cuándo, precio, costo y ganancia) y Movimientos (entradas y salidas con saldo).
   - [x] **Etapa 3 — Ventas y precios (v0.2.3):** precio público o revendedor en cada venta, descuento y marca «debajo del mínimo», editar una venta, marca «con instalación», número de serie opcional y garantía fija por producto.
   - [x] **Etapa 4 — Stock y compras (v0.2.4):** buscador (también por número de serie) y filtros, stock inicial con costo real o estimado, conteo físico, detalle de cada compra y edición de compras.
   - [x] **Etapa 5 — Garantías y devoluciones (v0.2.5):** cambio por garantía, devolución (baja la deuda o sale de caja), lista de Fallados para reparar o descartar, y «Productos comprados» en la ficha del cliente.
   - [x] **Etapa 6 — Informe de salidas y PDF (v0.2.6):** totales, ranking y lista por período y categoría, en PDF o en texto para WhatsApp; comprobante de venta en PDF con logo, datos del negocio y condiciones de garantía.
+  - [x] **Etapa 7 — Celular del ayudante (v0.3.0):** copia cifrada para su celular, donde carga todo sin borrar; unión de lo nuevo por archivo, sin duplicar, con avisos y con deshacer.
 
 ## Seguridad
 

@@ -2086,3 +2086,8 @@ button.cat-chip { font-family: inherit; }
 .rank-n { width: 20px; flex-shrink: 0; font-weight: 700; color: #6B7690; font-size: 13px; }
 .share-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .share-row .btn-white { justify-content: center; }
+
+/* ===== Modo ayudante: no se borra ===== */
+.is-helper .js-del-client, .is-helper .js-del-product, .is-helper .js-unarch-client, .is-helper .js-unarch-product, .is-helper [data-job-del], .is-helper [data-sale-del],
+.is-helper [data-pay-del], .is-helper [data-spay-del], .is-helper [data-pur-del], .is-helper [data-exp-del],
+.is-helper [data-staff-del], .is-helper [data-ret-del], .is-helper [data-adj-del], .is-helper [data-fix], .is-helper #vw-del { display: none; }

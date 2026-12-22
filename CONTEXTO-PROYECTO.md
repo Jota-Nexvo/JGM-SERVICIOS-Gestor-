@@ -6,10 +6,10 @@
 > algo importante. Si alguna vez perdés el chat, **este archivo es la memoria del
 > proyecto.**
 >
-> **Última actualización:** 2026-12-22 — en curso la **ampliación «Ficha de
-> producto y control de salidas» (v0.3.0)**, 7 etapas en la rama
-> `claude/awesome-keller-x0dc43`. Ver sección 12: qué está hecho, qué falta y
-> todas las decisiones del dueño. La ampliación anterior (Etapas A–D, v0.2.0)
+> **Última actualización:** 2026-12-22 — **ampliación «Ficha de producto y
+> control de salidas» (v0.3.0) terminada**, 7 etapas en la rama
+> `claude/awesome-keller-x0dc43`. **Falta que el dueño la pruebe y ordene
+> publicarla en `main`.** Ver sección 12: qué hay y todas las decisiones. La ampliación anterior (Etapas A–D, v0.2.0)
 > ya está publicada.
 
 ## 1. Qué es
@@ -642,7 +642,7 @@ aprobación antes de seguir.**
 - [x] **5. Garantías y devoluciones** (v0.2.5): cambio, devolución, Fallados, «Productos
       comprados» en la ficha del cliente.
 - [x] **6. Informe de salidas** (v0.2.6) y comprobante de venta en PDF.
-- [ ] **7. Ayudante**: copia en su celular y unión por archivo.
+- [x] **7. Ayudante** (v0.3.0): copia en su celular y unión por archivo.
 
 ### Decisiones del dueño (no volver a preguntar)
 
@@ -772,3 +772,27 @@ aprobación antes de seguir.**
   terms`).
 - `shareFile()` y `shareText()` son las únicas funciones para compartir.
 - Cache del service worker → `jgm-gestor-v14`.
+
+### Etapa 7 — celular del ayudante y unión por archivo
+
+- **Principal**: `data.sync = { id, seen: [] }`. `seen` guarda los ids ya unidos:
+  repetir un archivo no duplica y lo borrado no reaparece.
+- **Ayudante**: marca `jgm_helper` en `localStorage` y, en IndexedDB, `__helper` =
+  `{ mainId, copyAt, base, lock, sentAt }`. `base` = la última copia recibida
+  (contra eso se calcula lo pendiente); `lock` = lo recibido o ya enviado, que no se
+  puede cambiar. El control está en `mutate()` → `helperAllows()`: solo se agrega,
+  se corrige lo propio sin enviar y no se borra nada.
+- `syncDiff(base, actual)` saca lo nuevo y `syncApply(datos, cambios, seen)` lo
+  aplica. La misma función sirve para unir en el principal y para rearmar lo
+  pendiente del ayudante sobre una copia nueva. **Un campo o lista nueva que el
+  ayudante pueda cargar hay que sumarla en `SYNC_COLS` y en estas tres funciones.**
+- Si los dos tocaron lo mismo vale lo del principal. Si se vendió la misma última
+  unidad, el stock queda negativo («falta 1»). Avisa posibles pagos repetidos y
+  clientes con el mismo nombre.
+- **Deshacer**: `__undo` en IndexedDB guarda los datos anteriores. Avisa si después
+  se cargó algo que también se perdería.
+- Archivos cifrados (AES-GCM) con la clave compartida, guardada solo en cada
+  celular (`jgm_share_key`); nunca viaja en respaldos.
+- Riesgo aceptado: el celular del ayudante tiene todos los datos y no se puede
+  borrar a distancia. El modo ayudante evita errores, no es seguridad.
+- Cache del service worker → `jgm-gestor-v15`.

@@ -235,6 +235,7 @@
   function mutate(fn) {
     var copy = JSON.parse(JSON.stringify(state.data));
     fn(copy);
+    if (isHelper() && !(helper && helperAllows(helper.lock, copy))) helperStop();
     if (!persist(copy)) {
       toast(FULL_MSG, 7000);
       throw new StorageFullError();
@@ -286,7 +287,7 @@
   function idbPut(id, val) { return idbOp('readwrite', function (s) { return s.put(val, id); }); }
   function idbGet(id) { return idbOp('readonly', function (s) { return s.get(id); }); }
   function idbDel(id) { return idbOp('readwrite', function (s) { return s.delete(id); }); }
-  function idbClear() { return idbOp('readwrite', function (s) { return s.clear(); }); }
+  function idbClear() { try { localStorage.removeItem('jgm_undo'); } catch (e) {} return idbOp('readwrite', function (s) { return s.clear(); }); }
 
   // Carga a memoria las fotos (dataURL) de una lista [{id}] desde IndexedDB
   function loadPhotos(list) {
@@ -363,6 +364,7 @@
     });
   }
   function delPhotoFrom(kind, id, phId) {
+    if (isHelper()) helperStop();
     var owner = photoOwner(kind, id);
     var rest = owner ? (owner.photos || []).filter(function (p) { return p.id !== phId; }) : [];
     idbDel(phId).catch(function () {});
@@ -380,6 +382,7 @@
     });
   }
   function delOwnerPhotos(owner) {
+    if (isHelper()) helperStop(); // antes de tocar las fotos
     ((owner && owner.photos) || []).forEach(function (p) { idbDel(p.id).catch(function () {}); });
   }
 
@@ -1765,6 +1768,16 @@
       if (qty > 0) moveStock(p, qty, Number(it.unitCost) || 0);
     });
   }
+  // Llegó un pedido: reparte el costo total final según el valor base y entra al stock
+  function receivePurchase(d, b, date, total) {
+    var sumBase = (b.items || []).reduce(function (a, it) { return a + (Number(it.qty) || 0) * (Number(it.unitBase) || 0); }, 0);
+    var factor = sumBase > 0 ? total / sumBase : 1;
+    (b.items || []).forEach(function (it) { it.unitCost = (Number(it.unitBase) || 0) * factor; });
+    b.status = 'received';
+    b.receivedDate = date;
+    b.totalFinal = total;
+    applyPurchaseToStock(d, b);
+  }
   // Costo promedio recalculado desde el historial: las entradas promedian y las
   // salidas no lo mueven. Se usa al editar o borrar una compra o un ajuste.
   function recalcCost(d, p) {
@@ -2190,13 +2203,7 @@
     mutate(function (d) {
       var b = (d.purchases || []).find(function (x) { return x.id === rcForm.purchaseId; });
       if (!b || b.status !== 'paid') return;
-      var sumBase = (b.items || []).reduce(function (a, it) { return a + (Number(it.qty) || 0) * (Number(it.unitBase) || 0); }, 0);
-      var factor = sumBase > 0 ? total / sumBase : 1;
-      (b.items || []).forEach(function (it) { it.unitCost = (Number(it.unitBase) || 0) * factor; });
-      b.status = 'received';
-      b.receivedDate = date;
-      b.totalFinal = total;
-      applyPurchaseToStock(d, b);
+      receivePurchase(d, b, date, total);
     });
     closeReceiveModal();
     vib(30);
@@ -3646,6 +3653,11 @@
         : 'Hace ' + dsbI + ' días que no guardás copia. Guardala para no perder tus datos si perdés el teléfono.';
       html += '<div class="backup-banner"><span>' + esc(bmsg) + '</span>' +
         '<button type="button" class="js-backup-now">Guardar copia</button></div>';
+    }
+    if (isHelper() && helper) {
+      var hn = syncCount(syncDiff(helper.lock, D));
+      html += '<div class="maint-banner"><span>Modo ayudante · ' + (hn ? hn + (hn === 1 ? ' cosa' : ' cosas') + ' sin enviar' : 'todo enviado') + '</span>' +
+        '<button type="button" data-go="ajustes">' + (hn ? 'Enviar' : 'Ver') + '</button></div>';
     }
     // aviso de mantenimientos vencidos o para hoy
     var maintDue = maintAlerts().filter(function (m) { return m.diff <= 0; });
@@ -5290,6 +5302,7 @@
   function lastBackupIso() { try { return localStorage.getItem('jgm_lastBackup') || null; } catch (e) { return null; } }
   function daysSinceBackup() { var d = lastBackupIso(); return d ? daysBetween(d, todayIso()) : null; }
   function backupDue() {
+    if (isHelper()) return false; // las copias las guarda el principal
     if (state.data.clients.length === 0 && state.data.jobs.length === 0) return false;
     var n = daysSinceBackup();
     return n === null || n >= 7;
@@ -5325,6 +5338,7 @@
       render();
       return;
     }
+    if (!d.sync && state.data.sync) d.sync = state.data.sync; // no perder el vínculo con el ayudante
     normalizeData(d); // respaldos viejos (sin gastos/personal) importan sin romper
     var photos = (d.photos && typeof d.photos === 'object' && !Array.isArray(d.photos)) ? d.photos : {};
     delete d.photos;
@@ -5353,6 +5367,8 @@
       var parsed;
       try { parsed = JSON.parse(reader.result); }
       catch (err) { ajustesMsg = 'No se pudo leer el archivo.'; render(); return; }
+      if (parsed && parsed.jgm === 'share' && parsed.data) { openShareFile(parsed); return; }
+      if (isHelper()) { shareSay('Acá solo se abren copias del celular principal.'); return; }
       if (parsed && parsed.jgm === 'backup' && parsed.data) {
         // respaldo cifrado: se abre con el PIN actual
         decryptBackup(parsed).then(function (plain) { applyImport(plain); })
@@ -5391,6 +5407,376 @@
     render();
   }
 
+  // ===== Celular del ayudante: copia y unión por archivo =====
+  // Principal: data.sync = { id, seen: [] } (seen = ids ya unidos: lo que se borró
+  // después no vuelve a aparecer).
+  // Ayudante: `helper` = { mainId, copyAt, base, lock, sentAt } en IndexedDB.
+  //   base = datos como llegaron en la última copia: contra eso se calcula lo nuevo.
+  //   lock = datos al último envío: lo que está ahí ya no se corrige.
+  var HELPER_FLAG = 'jgm_helper', UNDO_FLAG = 'jgm_undo', SHARE_KEY = 'jgm_share_key';
+  var helper = null, shareMsg = [], undoWarned = false;
+  var SYNC_COLS = {
+    clients: ['photos'], staff: [], products: ['adjusts', 'photos'], purchases: [], expenses: ['photos'],
+    sales: ['payments', 'returns', 'dueDates'], jobs: ['payments', 'returns', 'dueDates', 'photos']
+  };
+  function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); return true; } catch (e) { return false; } }
+  function isHelper() { return lsGet(HELPER_FLAG) === '1'; }
+  function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  function byId(list) { var m = {}; (list || []).forEach(function (x) { m[x.id] = x; }); return m; }
+  function loadHelper() {
+    if (!isHelper() || helper) return Promise.resolve();
+    return idbGet('__helper').catch(function () { return null; }).then(function (h) {
+      helper = h || { mainId: (state.data.sync || {}).id || '', copyAt: 0, base: clone(state.data), lock: clone(state.data), sentAt: 0 };
+    });
+  }
+
+  // --- control: el ayudante agrega, pero no borra ni cambia lo que ya vino o envió ---
+  var HELPER_MSG = 'En el celular del ayudante no se borra ni se cambia lo que vino del principal o ya se envió.';
+  function helperStop(msg) {
+    toast(msg || HELPER_MSG, 5000);
+    throw new StorageFullError(); // corta al que llamó y deja el formulario abierto
+  }
+  function sameNested(key, a, b) {
+    var strip = function (x) {
+      x = Object.assign({}, x);
+      if (key === 'dueDates') delete x.done;
+      if (key === 'returns') { delete x.credit; delete x.refund; }
+      return JSON.stringify(x);
+    };
+    return strip(a) === strip(b);
+  }
+  function helperAllows(lock, next) {
+    var core = function (col, x, ref) {
+      x = Object.assign({}, x);
+      SYNC_COLS[col].forEach(function (k) { delete x[k]; });
+      if (col === 'products') { delete x.stock; delete x.cost; delete x.costEst; if (ref.archived) delete x.archived; }
+      if (col === 'clients' && !ref.mapsUrl) delete x.mapsUrl;
+      if (col === 'purchases' && ref.status === 'paid') { // «Llegó la mercadería»
+        ['status', 'receivedDate', 'totalFinal'].forEach(function (k) { delete x[k]; });
+        x.items = (x.items || []).map(function (it) { it = Object.assign({}, it); delete it.unitCost; return it; });
+      }
+      return JSON.stringify(x);
+    };
+    var set = function (d) { var x = Object.assign({}, d.settings); delete x.devices; delete x.notifEnabled; return JSON.stringify(x); };
+    if (set(lock) !== set(next)) return false;
+    return Object.keys(SYNC_COLS).every(function (col) {
+      var now = byId(next[col]), cur = byId(state.data[col]);
+      // tampoco se borra lo propio sin enviar: solo se corrige
+      if (Object.keys(cur).some(function (id) { return !now[id]; })) return false;
+      return (lock[col] || []).every(function (x) {
+        var y = now[x.id];
+        if (!y || core(col, x, x) !== core(col, y, x)) return false;
+        return SYNC_COLS[col].every(function (k) {
+          var m = byId(y[k]);
+          return (x[k] || []).every(function (r) { return m[r.id] && sameNested(k, r, m[r.id]); });
+        });
+      });
+    });
+  }
+
+  // --- lo nuevo: diferencia entre dos estados (solo agregados) ---
+  function syncDiff(base, cur) {
+    var ch = { add: {}, nested: [], recv: [], maps: [] };
+    Object.keys(SYNC_COLS).forEach(function (col) {
+      var b = byId(base[col]);
+      ch.add[col] = [];
+      (cur[col] || []).forEach(function (x) {
+        var o = b[x.id];
+        if (!o) { ch.add[col].push(clone(x)); return; }
+        SYNC_COLS[col].forEach(function (k) {
+          var had = byId(o[k]);
+          (x[k] || []).forEach(function (r) { if (!had[r.id]) ch.nested.push({ col: col, id: x.id, key: k, rec: clone(r) }); });
+        });
+        if (col === 'purchases' && o.status === 'paid' && x.status === 'received') ch.recv.push({ id: x.id, date: x.receivedDate, total: x.totalFinal });
+        if (col === 'clients' && !o.mapsUrl && x.mapsUrl) ch.maps.push({ id: x.id, url: x.mapsUrl });
+      });
+    });
+    return ch;
+  }
+  function syncCount(ch) {
+    return Object.keys(ch.add).reduce(function (a, k) { return a + ch.add[k].length; }, 0) + ch.nested.length + ch.recv.length + ch.maps.length;
+  }
+  // --- aplica lo nuevo sobre d. Repetirlo no duplica. Devuelve qué entró y avisos ---
+  function syncApply(d, ch, seenList) {
+    var seen = {}, rep = { n: {}, notes: [], photos: [], ids: [] }, touched = [];
+    (seenList || []).forEach(function (id) { seen[id] = true; });
+    var hit = function (k) { rep.n[k] = (rep.n[k] || 0) + 1; };
+    var find = function (col, id) { return (d[col] || []).find(function (x) { return x.id === id; }); };
+    var pname = function (id) { var p = find('products', id); return p ? p.name : 'un producto'; };
+    var note = function (t) { if (rep.notes.indexOf(t) === -1) rep.notes.push(t); };
+    var nested = ch.nested.slice(), recv = ch.recv.slice(), before = {};
+    d.products.forEach(function (p) { before[p.id] = Number(p.stock) || 0; });
+    // un registro nuevo entra entero; si ya había entrado, solo sus agregados
+    var fresh = function (col, x) {
+      rep.ids.push(x.id);
+      var cur = find(col, x.id);
+      SYNC_COLS[col].forEach(function (k) {
+        (x[k] || []).forEach(function (r) { rep.ids.push(r.id); if (cur) nested.push({ col: col, id: x.id, key: k, rec: r }); });
+      });
+      if (cur && col === 'purchases' && cur.status === 'paid' && x.status === 'received') recv.push({ id: x.id, date: x.receivedDate, total: x.totalFinal });
+      return !cur && !seen[x.id];
+    };
+    ch.add.clients.forEach(function (x) {
+      if (!fresh('clients', x)) return;
+      if (d.clients.some(function (c) { return norm(c.name).trim() === norm(x.name).trim(); })) note('Hay dos clientes llamados «' + x.name + '».');
+      d.clients.push(clone(x)); hit('clientes');
+      (x.photos || []).forEach(function (p) { rep.photos.push(p.id); });
+    });
+    ch.add.staff.forEach(function (x) { if (fresh('staff', x)) { d.staff.push(clone(x)); hit('personales'); } });
+    ch.add.expenses.forEach(function (x) {
+      if (!fresh('expenses', x)) return;
+      d.expenses.push(clone(x)); hit('gastos');
+      (x.photos || []).forEach(function (p) { rep.photos.push(p.id); });
+    });
+    ch.add.products.forEach(function (x) {
+      if (!fresh('products', x)) return;
+      var p = Object.assign(clone(x), { stock: 0, cost: 0, adjusts: [] });
+      delete p.costEst;
+      d.products.push(p); hit('productos');
+      (x.photos || []).forEach(function (ph) { rep.photos.push(ph.id); });
+      (x.adjusts || []).forEach(function (a) { nested.push({ col: 'products', id: x.id, key: 'adjusts', rec: a }); });
+    });
+    ch.add.purchases.forEach(function (x) {
+      if (!fresh('purchases', x)) return;
+      d.purchases.push(clone(x)); hit('compras');
+      if (x.status === 'received') applyPurchaseToStock(d, x);
+    });
+    recv.forEach(function (r) {
+      var b = find('purchases', r.id);
+      if (!b || b.status !== 'paid') { if (!b && !seen[r.id]) note('Llegó un pedido que ya no está en la app.'); return; }
+      receivePurchase(d, b, r.date, r.total); hit('pedidos que llegaron');
+    });
+    var list = function (key, test) { return nested.filter(function (n) { return n.key === key && (!test || test(n.rec)); }); };
+    var LABEL = { payments: 'un pago', returns: 'un cambio o devolución', dueDates: 'una fecha de cobro', adjusts: 'un ajuste de stock', photos: 'una foto' };
+    var addNested = function (n) {
+      rep.ids.push(n.rec.id);
+      var x = find(n.col, n.id);
+      if (!x) { if (!seen[n.rec.id] && !seen[n.id]) note('No se agregó ' + LABEL[n.key] + ': el registro al que pertenece ya no existe.'); return null; }
+      if (seen[n.rec.id] || (x[n.key] || []).some(function (r) { return r.id === n.rec.id; })) return null;
+      return x;
+    };
+    var push = function (n, x) { var r = clone(n.rec); x[n.key] = (x[n.key] || []).concat(r); return r; };
+    var stockIn = function (a) { return adjustDelta(a) > 0; };
+    var doAdjust = function (n) {
+      var p = addNested(n);
+      if (!p) return;
+      push(n, p); hit('ajustes de stock');
+      moveStock(p, adjustDelta(n.rec), n.rec.cost != null ? Number(n.rec.cost) : null, n.rec.est);
+    };
+    list('adjusts', stockIn).forEach(doAdjust);
+    [['sales', 'ventas'], ['jobs', 'trabajos']].forEach(function (k) {
+      ch.add[k[0]].forEach(function (x) {
+        if (!fresh(k[0], x)) return;
+        var y = clone(x);
+        d[k[0]].push(y); hit(k[1]);
+        applySoldItems(d, y.items, -1);
+        (y.returns || []).forEach(function (r) { applyReturn(d, r, 1); });
+        (y.photos || []).forEach(function (p) { rep.photos.push(p.id); });
+        if (!find('clients', y.clientId)) note('Entró una carga de un cliente que ya no está en la app.');
+      });
+    });
+    list('payments').forEach(function (n) {
+      var x = addNested(n);
+      if (!x) return;
+      if ((x.payments || []).some(function (p) { return p.date === n.rec.date && Number(p.amount) === Number(n.rec.amount); })) {
+        var c = find('clients', x.clientId);
+        note('Puede haber un pago repetido de ' + (c ? c.name : 'un cliente') + ': ' + fmtG(n.rec.amount) + ' del ' + dd(n.rec.date) + '.');
+      }
+      push(n, x); hit('pagos'); touched.push([n.col, x]);
+    });
+    list('dueDates').forEach(function (n) { var x = addNested(n); if (x) { push(n, x); hit('fechas de cobro'); touched.push([n.col, x]); } });
+    list('returns').forEach(function (n) {
+      var x = addNested(n), it = x && (x.items || [])[n.rec.item];
+      if (!x) return;
+      if (!it || it.productId !== n.rec.productId || (n.rec.type === 'return' && returnedQty(x, n.rec.item) >= Number(it.qty))) {
+        note('No se agregó un cambio o devolución de ' + pname(n.rec.productId) + ': esa venta cambió en este celular.');
+        return;
+      }
+      // el reparto entre deuda y caja se rehace con el saldo de hoy
+      var bal = n.col === 'sales' ? saleBalance(x) : jobBalance(x), r = push(n, x);
+      if (r.type === 'return') { r.credit = Math.min(Number(r.amount) || 0, bal); r.refund = (Number(r.amount) || 0) - r.credit; }
+      applyReturn(d, r, 1);
+      hit('cambios y devoluciones'); touched.push([n.col, x]);
+    });
+    list('adjusts', function (a) { return !stockIn(a); }).forEach(doAdjust);
+    list('photos').forEach(function (n) { var x = addNested(n); if (x) { push(n, x); hit('fotos'); rep.photos.push(n.rec.id); } });
+    ch.maps.forEach(function (m) { var c = find('clients', m.id); if (c && !c.mapsUrl) { c.mapsUrl = m.url; hit('ubicaciones'); } });
+    touched.forEach(function (t) { if (t[0] === 'sales') recomputeSaleDone(t[1]); else recomputeDone(t[1]); });
+    d.products.forEach(function (p) {
+      var now = Number(p.stock) || 0;
+      if (now < 0 && now < (before[p.id] || 0)) note((now < -1 ? 'Faltan ' : 'Falta ') + -now + ' de ' + p.name + ': se vendieron más unidades de las que había.');
+    });
+    return rep;
+  }
+
+  // --- archivos cifrados con la clave compartida ---
+  function sealShare(kind, obj) {
+    return encryptWith(lsGet(SHARE_KEY), obj).then(function (env) { env.jgm = 'share'; env.kind = kind; return new Blob([JSON.stringify(env)], { type: 'application/json' }); });
+  }
+  function photoData(ids) {
+    return Promise.all(ids.map(function (id) { return idbGet(id).catch(function () { return null; }); })).then(function (v) {
+      var out = {};
+      ids.forEach(function (id, i) { if (v[i]) out[id] = v[i]; });
+      return out;
+    });
+  }
+  function shareNeedsKey() {
+    if (lsGet(SHARE_KEY).length >= 8) return false;
+    shareSay('Primero guardá la clave compartida (8 letras o números, o más). Tiene que ser igual en los dos celulares.');
+    return true;
+  }
+  function shareSay(lines) { shareMsg = [].concat(lines); if (state.view === 'ajustes') render(); else if (shareMsg.length) toast(shareMsg[0], 5000); }
+  function shareFail(e) { shareSay(e instanceof StorageFullError ? 'Memoria llena: no se cambió nada. Liberá espacio en el celular.' : 'No se pudo hacer. No se cambió nada.'); }
+  function makeHelperCopy() {
+    if (shareNeedsKey()) return Promise.resolve();
+    if (!(state.data.sync || {}).id) mutate(function (d) { d.sync = { id: uid() + uid(), seen: [] }; });
+    return buildBackupObject().then(function (out) {
+      var photos = out.photos;
+      delete out.photos;
+      return sealShare('copy', { mainId: out.sync.id, at: Date.now(), data: out, photos: photos });
+    }).then(function (blob) { return shareFile(blob, 'jgm-copia-ayudante-' + todayIso() + '.json', 'Copia para el ayudante'); })
+      .then(function (ok) { if (ok) shareSay('Copia lista. Mandásela y que la abra desde Ajustes → «Abrir archivo».'); }).catch(shareFail);
+  }
+  function sendNews() {
+    if (shareNeedsKey()) return Promise.resolve();
+    var ch = syncDiff(helper.base, state.data), sent = clone(state.data);
+    if (!syncCount(ch)) { shareSay('No hay nada nuevo para enviar.'); return Promise.resolve(); }
+    var ids = [];
+    ch.nested.forEach(function (n) { if (n.key === 'photos') ids.push(n.rec.id); });
+    ['clients', 'jobs', 'expenses', 'products'].forEach(function (c) { ch.add[c].forEach(function (x) { (x.photos || []).forEach(function (p) { ids.push(p.id); }); }); });
+    return photoData(ids).then(function (photos) {
+      return sealShare('news', { mainId: helper.mainId, at: Date.now(), changes: ch, photos: photos });
+    }).then(function (blob) { return shareFile(blob, 'jgm-ayudante-' + todayIso() + '.json', 'Lo nuevo del ayudante'); }).then(function (ok) {
+      if (!ok) return;
+      var h = Object.assign({}, helper, { lock: sent, sentAt: Date.now() });
+      return idbPut('__helper', h).then(function () {
+        helper = h;
+        shareSay('Enviado. Sigue como pendiente hasta que recibas una copia nueva del principal; si el archivo se pierde, mandalo otra vez.');
+      });
+    }).catch(shareFail);
+  }
+  function openShareFile(env) {
+    if (shareNeedsKey()) return Promise.resolve();
+    return decryptWith(lsGet(SHARE_KEY), env).then(function (x) {
+      return env.kind === 'news' ? mergeNews(x) : takeCopy(x);
+    }, function () { shareSay('No se pudo abrir: la clave compartida no es la misma en los dos celulares, o el archivo está dañado.'); }).catch(shareFail);
+  }
+  // Ayudante: recibe una copia del principal (la primera o una más nueva)
+  function takeCopy(x) {
+    var data = x.data, was = isHelper();
+    if (!was && (state.data.sync || {}).id === x.mainId) { shareSay('Esta copia salió de este mismo celular. Se abre en el del ayudante.'); return; }
+    if (was && helper.mainId !== x.mainId) { shareSay('Esta copia es de otro celular principal.'); return; }
+    if (was && x.at < helper.copyAt) { shareSay('Esta copia es más vieja que la que ya tenés. Pedí una nueva.'); return; }
+    if (!was && (state.data.clients.length || state.data.jobs.length || state.data.products.length) &&
+      !window.confirm('Este celular ya tiene datos. Si seguís, se BORRAN y pasa a ser el del ayudante. ¿Seguir?')) return;
+    normalizeData(data);
+    var S = state.data.settings;
+    data.settings.devices = (S.devices || []).slice();
+    data.settings.notifEnabled = S.notifEnabled;
+    var next = clone(data), lock = clone(data), seen = (data.sync || {}).seen, left = 0;
+    if (was) {
+      syncApply(next, syncDiff(helper.base, state.data), seen);
+      syncApply(lock, syncDiff(helper.base, helper.lock), seen);
+      left = syncCount(syncDiff(data, next));
+    }
+    var h = { mainId: x.mainId, copyAt: x.at, base: data, lock: lock, sentAt: was ? helper.sentAt : 0 };
+    var prev = state.data, prevH = helper, ids = Object.keys(x.photos || {});
+    return Promise.all(ids.map(function (id) { return idbPut(id, x.photos[id]); })).then(function () { return idbPut('__helper', h); }).then(function () {
+      if (!persist(next) || !lsSet(HELPER_FLAG, '1')) {
+        persist(prev);
+        return (prevH ? idbPut('__helper', prevH) : idbDel('__helper')).then(function () { throw new StorageFullError(); });
+      }
+      helper = h; state.data = next; state.photoCache = {}; _pp = {}; state.viewer = null;
+      shareSay(was ? 'Copia actualizada.' + (left ? (left === 1 ? ' Te queda 1 cosa' : ' Te quedan ' + left + ' cosas') + ' sin unir en el principal.' : ' No te queda nada pendiente.') : 'Listo: este es el celular del ayudante. Podés cargar todo; no se borra nada.');
+    });
+  }
+  var ONE = { clientes: 'cliente', personales: 'personal', gastos: 'gasto', productos: 'producto', compras: 'compra', 'pedidos que llegaron': 'pedido que llegó', 'ajustes de stock': 'ajuste de stock', ventas: 'venta', trabajos: 'trabajo', pagos: 'pago', 'fechas de cobro': 'fecha de cobro', 'cambios y devoluciones': 'cambio o devolución', fotos: 'foto', ubicaciones: 'ubicación' };
+  // Principal: une lo que mandó el ayudante. Antes guarda una copia para deshacer.
+  function mergeNews(x) {
+    if (isHelper()) { shareSay('Este archivo se abre en el celular principal.'); return; }
+    if (!(state.data.sync || {}).id || state.data.sync.id !== x.mainId) { shareSay('Este archivo no salió de una copia de este celular.'); return; }
+    var prev = state.data, next = clone(prev);
+    var rep = syncApply(next, x.changes, next.sync.seen);
+    var had = byId(next.sync.seen.map(function (id) { return { id: id }; }));
+    rep.ids.forEach(function (id) { if (!had[id]) { had[id] = true; next.sync.seen.push(id); } });
+    var kinds = Object.keys(rep.n);
+    if (!kinds.length) { shareSay(['Ya estaba todo unido: no se agregó nada.'].concat(rep.notes)); return; }
+    var photos = rep.photos.filter(function (id) { return x.photos && x.photos[id]; });
+    return idbPut('__undo', { before: prev, after: dataPrint(next), photos: photos }).then(function () {
+      return Promise.all(photos.map(function (id) { return idbPut(id, x.photos[id]); }));
+    }).then(function () {
+      if (!persist(next)) {
+        photos.forEach(function (id) { idbDel(id); });
+        lsSet(UNDO_FLAG, '');
+        throw new StorageFullError();
+      }
+      state.data = next; undoWarned = false;
+      lsSet(UNDO_FLAG, String(Date.now()));
+      vib(30);
+      shareSay(['Unido: ' + kinds.map(function (k) { return rep.n[k] + ' ' + (rep.n[k] === 1 ? ONE[k] || k : k); }).join(', ') + '.'].concat(rep.notes.map(function (t) { return '⚠ ' + t; }), 'Mandale una copia nueva al ayudante para que quede al día.'));
+    });
+  }
+  function dataPrint(d) { return JSON.stringify(Object.assign({}, d, { settings: 0 })); }
+  function undoMerge() {
+    return idbGet('__undo').then(function (u) {
+      if (!u) { lsSet(UNDO_FLAG, ''); shareSay('Ya no hay una unión para deshacer.'); return; }
+      if (dataPrint(state.data) !== u.after && !undoWarned) {
+        undoWarned = true;
+        shareSay('⚠ Cargaste o cambiaste cosas después de unir. Si deshacés, también se pierden. Tocá «Deshacer» de nuevo para seguir.');
+        return;
+      }
+      if (!persist(u.before)) throw new StorageFullError();
+      state.data = u.before; state.photoCache = {}; _pp = {};
+      undoWarned = false;
+      lsSet(UNDO_FLAG, '');
+      (u.photos || []).forEach(function (id) { idbDel(id); });
+      idbDel('__undo');
+      shareSay('Unión deshecha: los datos quedaron como antes.');
+    }).catch(shareFail);
+  }
+  function leaveHelper() {
+    lsSet(HELPER_FLAG, '');
+    helper = null;
+    wipeAll();
+    shareSay('Este celular ya no es el del ayudante y quedó vacío.');
+  }
+  function fmtWhen(ms) { var t = new Date(ms); return dd(localIso(t)) + ' ' + pad2(t.getHours()) + ':' + pad2(t.getMinutes()); }
+  function shareCardHtml() {
+    var h = isHelper(), key = lsGet(SHARE_KEY), undo = Number(lsGet(UNDO_FLAG)) || 0;
+    var html = '<div class="set-card" id="share-card"><div class="set-title">' + (h ? 'Modo ayudante' : 'Celular del ayudante') + '</div>';
+    if (h) {
+      var n = syncCount(syncDiff(helper.base, state.data)), un = syncCount(syncDiff(helper.lock, state.data));
+      html += '<div class="set-desc tight">Copia del principal: ' + esc(fmtWhen(helper.copyAt)) + '.</div>' +
+        '<div class="set-desc">' + (n ? n + (n === 1 ? ' cosa pendiente' : ' cosas pendientes') + ' de unir' + (helper.sentAt ? ' · ' + un + ' sin enviar' : '') + '.' : 'No hay nada pendiente.') + '</div>' +
+        '<button type="button" class="set-btn-primary set-btn-full js-send-news">Enviar lo nuevo</button>';
+    } else {
+      html += '<div class="set-desc">Le das una copia, carga ventas, pagos y gastos en su celular, y después unís lo que cargó. Todo por archivo, sin internet de por medio.</div>' +
+        '<button type="button" class="set-btn-primary set-btn-full js-make-copy">Crear copia para el ayudante</button>';
+    }
+    html += '<div class="set-btn-row" style="margin-top:8px;"><button type="button" class="set-btn-ghost js-open-share">' + (h ? 'Abrir copia nueva' : 'Abrir archivo') + '</button>' +
+      (!h && undo ? '<button type="button" class="set-btn-ghost js-undo-merge">' + (state.confirmKey === 'undomerge' ? '¿Seguro? Tocá otra vez' : 'Deshacer la unión del ' + esc(fmtWhen(undo))) + '</button>' : '') +
+      (h ? '<button type="button" class="set-btn-danger js-leave-helper">' + (state.confirmKey === 'leavehelper' ? '¿Seguro? Se borra todo de este celular' : 'Salir del modo ayudante') + '</button>' : '') + '</div>';
+    if (shareMsg.length) html += '<div class="set-msg" role="status">' + shareMsg.map(function (t) { return '<div>' + esc(t) + '</div>'; }).join('') + '</div>';
+    html += '<div class="cat-add" style="margin-top:12px;"><input id="share-key" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="60" placeholder="Clave compartida (igual en los dos)" aria-label="Clave compartida" value="' + esc(key) + '">' +
+      '<button type="button" class="set-btn-outline js-share-key">Guardar</button></div>' +
+      '<div class="set-hint">No uses tu PIN como clave.' + (h ? '' : ' ⚠ El celular del ayudante va a tener todos tus clientes, deudas, costos y ganancias, y no se pueden borrar a distancia.') + '</div></div>';
+    return html;
+  }
+  function wireShareCard(box) {
+    var on = function (sel, fn) { var el = box.querySelector(sel); if (el) el.addEventListener('click', fn); };
+    on('.js-make-copy', makeHelperCopy);
+    on('.js-send-news', sendNews);
+    on('.js-open-share', function () { document.getElementById('import-input').click(); });
+    on('.js-undo-merge', function () { if (undoWarned) undoMerge(); else confirm2('undomerge', undoMerge); });
+    on('.js-leave-helper', function () { confirm2('leavehelper', leaveHelper); });
+    on('.js-share-key', function () {
+      var v = box.querySelector('#share-key').value.trim();
+      if (v.length < 8) { shareSay('La clave tiene que tener 8 letras o números, o más.'); return; }
+      shareSay(lsSet(SHARE_KEY, v) ? 'Clave guardada. Poné la misma en el otro celular.' : 'No se pudo guardar la clave.');
+    });
+  }
+
   // ===== Render: Ajustes =====
   function renderAjustes() {
     var S = state.data.settings;
@@ -5414,6 +5800,8 @@
       (notifGranted ? '<button type="button" class="set-btn-ghost js-notif-test">Probar aviso</button>' : '') +
       '</div></div>';
 
+    if (isHelper()) html = shareCardHtml() + html;
+    else {
     // Aviso anticipado
     html += '<div class="set-card"><div class="set-title">Aviso anticipado por defecto</div>' +
       '<div class="set-desc tight">Cuántos días antes de cada fecha de cobro querés que aparezca el aviso (se puede cambiar por trabajo).</div>' +
@@ -5446,6 +5834,8 @@
           : '<input type="text" autocomplete="off" maxlength="80" data-biz="' + f[0] + '" placeholder="' + esc(f[2]) + '" value="' + esc(biz[f[0]] || '') + '">') + '</label>';
       }).join('') + '</div></div>';
 
+    html += shareCardHtml();
+
     // Respaldo
     var dsb = daysSinceBackup();
     var lastTxt = dsb === null ? 'Todavía no guardaste ninguna copia.'
@@ -5472,6 +5862,7 @@
       (isEmpty ? '<button type="button" class="set-btn-ghost js-demo">' + esc(demoLabel) + '</button>' : '') +
       '<button type="button" class="set-btn-danger js-wipe">' + esc(wipeLabel) + '</button></div></div>';
 
+    } // fin: solo en el celular principal
     // Seguridad (PIN + dispositivos)
     if (cryptoOk) {
       var devs = devices();
@@ -5496,13 +5887,30 @@
 
     // Pie con logo + versión
     html += '<div class="ajustes-footer"><img src="assets/jgm-logo.png" alt="JGM SERVICIOS">' +
-      '<span>Gestor de clientes, cobros y stock · v0.2.6</span></div>';
+      '<span>Gestor de clientes, cobros y stock · v0.3.0</span></div>';
 
     box.innerHTML = html;
 
     box.querySelector('.js-notif-toggle').addEventListener('click', toggleNotif);
     var testBtn = box.querySelector('.js-notif-test');
     if (testBtn) testBtn.addEventListener('click', testNotif);
+    wireShareCard(box);
+    if (!isHelper()) wireMainSettings(box);
+    var chg = box.querySelector('.js-change-pin');
+    if (chg) chg.addEventListener('click', changePinFlow);
+    var lk = box.querySelector('.js-lock-now');
+    if (lk) lk.addEventListener('click', lockAppNow);
+    box.querySelectorAll('[data-dev-rm]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var rid = el.getAttribute('data-dev-rm');
+        mutate(function (d) { d.settings.devices = (d.settings.devices || []).filter(function (x) { return x.id !== rid; }); });
+        toast('Dispositivo quitado.');
+      });
+    });
+  }
+
+  // Controles de Ajustes que solo existen en el celular principal
+  function wireMainSettings(box) {
     box.querySelector('#set-remind').addEventListener('change', function (e) {
       var v = Math.max(0, Math.min(60, Number(e.target.value) || 0));
       mutate(function (d) { d.settings.remindDays = v; });
@@ -5551,17 +5959,6 @@
     var demoBtn = box.querySelector('.js-demo');
     if (demoBtn) demoBtn.addEventListener('click', function () { confirm2('demo', loadDemo); });
     box.querySelector('.js-wipe').addEventListener('click', function () { confirm2('wipe', wipeAll); });
-    var chg = box.querySelector('.js-change-pin');
-    if (chg) chg.addEventListener('click', changePinFlow);
-    var lk = box.querySelector('.js-lock-now');
-    if (lk) lk.addEventListener('click', lockAppNow);
-    box.querySelectorAll('[data-dev-rm]').forEach(function (el) {
-      el.addEventListener('click', function () {
-        var rid = el.getAttribute('data-dev-rm');
-        mutate(function (d) { d.settings.devices = (d.settings.devices || []).filter(function (x) { return x.id !== rid; }); });
-        toast('Dispositivo quitado.');
-      });
-    });
   }
 
   // ===== Render: visor de fotos =====
@@ -5588,6 +5985,7 @@
   // ===== Render principal =====
   function render() {
     var view = state.view;
+    document.body.classList.toggle('is-helper', isHelper());
     var t = titles()[view];
 
     // pantallas (la vista 'cliente' vive en su propia sección)
@@ -6003,17 +6401,19 @@
     if (!rec) return Promise.resolve(false);
     return deriveBits(pin, b642ab(rec.salt), rec.iter).then(function (bits) { return ab2b64(bits) === rec.hash; });
   }
-  function encryptBackup(obj) {
+  function encryptBackup(obj) { return encryptWith(sessionPin, obj); }
+  function decryptBackup(env) { return decryptWith(sessionPin, env); }
+  function encryptWith(pass, obj) {
     var salt = randBytes(16), iv = randBytes(12);
-    return deriveAesKey(sessionPin, salt.buffer, PBKDF2_ITER).then(function (key) {
+    return deriveAesKey(pass, salt.buffer, PBKDF2_ITER).then(function (key) {
       return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, new TextEncoder().encode(JSON.stringify(obj)));
     }).then(function (ct) {
       return { jgm: 'backup', v: 1, alg: 'AES-GCM', kdf: 'PBKDF2-SHA256', iter: PBKDF2_ITER,
         salt: ab2b64(salt.buffer), iv: ab2b64(iv.buffer), data: ab2b64(ct) };
     });
   }
-  function decryptBackup(env) {
-    return deriveAesKey(sessionPin, b642ab(env.salt), env.iter || PBKDF2_ITER).then(function (key) {
+  function decryptWith(pass, env) {
+    return deriveAesKey(pass, b642ab(env.salt), env.iter || PBKDF2_ITER).then(function (key) {
       return crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(b642ab(env.iv)) }, key, b642ab(env.data));
     }).then(function (pt) { return JSON.parse(new TextDecoder().decode(pt)); });
   }
@@ -6142,6 +6542,7 @@
     openLock('unlock');
   }
   function enterApp(pin) {
+    if (isHelper() && !helper) { loadHelper().then(function () { enterApp(pin); }); return; }
     sessionPin = pin;
     if (!deviceRegistered() && devices().length >= 4) { showDeviceLimit(pin); return; }
     // con la memoria llena igual hay que poder entrar (para sacar una copia)
@@ -6205,6 +6606,8 @@
       var fresh = seedData();
       persist(fresh); state.data = fresh; state.photoCache = {}; _pp = {};
       idbClear().catch(function () {});
+      [HELPER_FLAG, SHARE_KEY].forEach(function (k) { lsSet(k, ''); });
+      helper = null;
       openLock('create');
       return;
     }
