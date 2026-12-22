@@ -6,11 +6,13 @@
 > algo importante. Si alguna vez perdés el chat, **este archivo es la memoria del
 > proyecto.**
 >
-> **Última actualización:** 2026-12-22 — **ampliación «Ficha de producto y
-> control de salidas» (v0.3.0) terminada**, 7 etapas en la rama
-> `claude/awesome-keller-x0dc43`. **Falta que el dueño la pruebe y ordene
-> publicarla en `main`.** Ver sección 12: qué hay y todas las decisiones. La ampliación anterior (Etapas A–D, v0.2.0)
-> ya está publicada.
+> **Última actualización:** 2026-12-22 — **v0.3.0 publicada en `main`** por orden
+> del dueño: ampliación «Ficha de producto y control de salidas», 7 etapas. Está
+> en período de prueba. Ver sección 12: qué hay y todas las decisiones.
+>
+> **Punto de partida guardado:** la rama `respaldo-v0.2.0` tiene la app exactamente
+> como estaba antes de esta ampliación (commit `0929f02`). No borrarla ni
+> modificarla. Para volver atrás se publica su contenido en `main`.
 
 ## 1. Qué es
 
