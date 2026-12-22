@@ -798,3 +798,9 @@ aprobación antes de seguir.**
 - Riesgo aceptado: el celular del ayudante tiene todos los datos y no se puede
   borrar a distancia. El modo ayudante evita errores, no es seguridad.
 - Cache del service worker → `jgm-gestor-v15`.
+
+## 13. Ideas a futuro (sin decidir)
+
+En `IDEAS-A-FUTURO.md` hay 28 ideas tomadas de otras aplicaciones de cualquier
+rubro, con esfuerzo y fuentes. **El dueño todavía no las revisó: no construir
+ninguna sin su aprobación.** Primero está probando la v0.3.0.
