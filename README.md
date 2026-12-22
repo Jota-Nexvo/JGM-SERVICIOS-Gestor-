@@ -47,6 +47,8 @@ También funciona abriendo `index.html` directamente en el navegador.
   - **Gastos y Personal**: categorías (viáticos con subtipo, pagos al personal ligados opcionalmente a un trabajo), foto de comprobante, listado de personales con total pagado.
   - **Finanzas**: caja real (entró − gastos − compras = flujo neto) y estado de resultados (ingresos − costo de lo vendido − mermas = margen bruto − gastos = resultado neto, con %), tarjetas Por cobrar / En stock / Pedidos en viaje, registro mensual con detalle.
   - **Navegación nueva**: barra inferior Inicio · Clientes · Cobros · Stock · Finanzas; Ajustes en el engranaje del header.
+- [ ] **Ficha de producto y control de salidas (2026-12, en curso, 7 etapas):** detalle en `CONTEXTO-PROYECTO.md`, sección 12.
+  - [x] **Etapa 1 — Correcciones (v0.2.1):** aviso real cuando la memoria está llena, costo correcto al editar trabajos y borrar ventas, y clientes y productos con historial que se archivan en lugar de borrarse.
 
 ## Seguridad
 

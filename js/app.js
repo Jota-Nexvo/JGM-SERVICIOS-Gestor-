@@ -146,11 +146,11 @@
     var purchases = [
       {
         id: 'cp1', type: 'import', status: 'received', paidDate: d(-45), receivedDate: d(-12),
-        note: 'Primer lote de China (ejemplo)', paidAmount: 12000000, totalFinal: 15000000,
+        note: 'Primer lote de China (ejemplo)', paidAmount: 8200000, totalFinal: 10250000,
         items: [
           { productId: 'pr1', qty: 5, unitBase: 1000000, unitCost: 1250000 },
           { productId: 'pr2', qty: 5, unitBase: 600000, unitCost: 750000 },
-          { productId: 'pr3', qty: 20, unitBase: 100000, unitCost: 125000 }
+          { productId: 'pr3', qty: 2, unitBase: 100000, unitCost: 125000 }
         ]
       },
       {
@@ -202,9 +202,17 @@
     if (!Array.isArray(d.settings.productCategories)) d.settings.productCategories = defaultProductCats();
     return d;
   }
+  // Devuelve false si el navegador no pudo guardar (memoria llena)
   function persist(data) {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) {}
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); return true; } catch (e) { return false; }
   }
+  var FULL_MSG = '⚠ Memoria llena: NO se guardó. Guardá una copia y liberá espacio en el celular.';
+  // Error propio para cortar al que llamó a mutate(): así no se cierra el
+  // formulario ni aparece un «guardado» falso.
+  function StorageFullError() { this.name = 'StorageFullError'; this.message = 'Memoria llena: no se guardó'; }
+  StorageFullError.prototype = Object.create(Error.prototype);
+  window.addEventListener('error', function (e) { if (e.error instanceof StorageFullError) e.preventDefault(); });
+  window.addEventListener('unhandledrejection', function (e) { if (e.reason instanceof StorageFullError) e.preventDefault(); });
   function loadData() {
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
@@ -223,7 +231,10 @@
   function mutate(fn) {
     var copy = JSON.parse(JSON.stringify(state.data));
     fn(copy);
-    persist(copy);
+    if (!persist(copy)) {
+      toast(FULL_MSG, 7000);
+      throw new StorageFullError();
+    }
     state.data = copy;
     render();
   }
@@ -369,6 +380,11 @@
   }
 
   // ===== Derivados =====
+  function activeClients() { return (state.data.clients || []).filter(function (c) { return !c.archived; }); }
+  function clientsForSelect(selId) {
+    return (state.data.clients || []).filter(function (c) { return !c.archived || c.id === selId; });
+  }
+  function clientHasHistory(cid) { return jobsOf(cid).length > 0 || salesOf(cid).length > 0; }
   function clientBalances() {
     var byClient = {};
     (state.data.jobs || []).forEach(function (j) {
@@ -414,7 +430,7 @@
     var D = state.data;
     return {
       inicio: ['Inicio', 'Resumen general del negocio'],
-      clientes: ['Clientes', D.clients.length + ' registrados · ' + debtClientsCount() + ' con deuda'],
+      clientes: ['Clientes', activeClients().length + ' registrados · ' + debtClientsCount() + ' con deuda'],
       cliente: ['Cliente', ''],
       cobros: ['Cobros', 'Avisos de cobro y pendientes'],
       registro: ['Finanzas', 'Caja, resultado y registro mensual'],
@@ -468,11 +484,11 @@
   // ===== Toast =====
   var toastEl = document.getElementById('toast');
   var toastTimer = null;
-  function toast(msg) {
+  function toast(msg, ms) {
     toastEl.textContent = msg;
     toastEl.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2600);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, ms || 2600);
   }
 
   // ===== Vibración (sensación nativa en el celular) =====
@@ -596,7 +612,7 @@
     return (items || []).reduce(function (a, it) { return a + (Number(it.qty) || 0) * (Number(it.unitPrice) || 0); }, 0);
   }
   function productOptionsStock(selId) {
-    var prods = (state.data.products || []).slice().sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); });
+    var prods = (state.data.products || []).filter(function (p) { return !p.archived || p.id === selId; }).sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); });
     return '<option value="">Elegir producto…</option>' + prods.map(function (p) {
       return '<option value="' + esc(p.id) + '"' + (selId === p.id ? ' selected' : '') + '>' +
         esc(p.name + ' (quedan ' + (Number(p.stock) || 0) + ')') + '</option>';
@@ -646,6 +662,10 @@
       el.addEventListener('change', function () {
         var it = items[Number(el.getAttribute('data-si-prod'))];
         it.productId = el.value;
+        // el costo es el del producto elegido; solo se conserva el congelado
+        // si se vuelve al producto original de esa fila
+        if (it.orig && it.orig.productId === el.value) it.unitCost = it.orig.unitCost;
+        else delete it.unitCost;
         var p = productById(el.value);
         // al elegir producto, sugerir su precio de venta del catálogo
         if (p && p.price) {
@@ -715,12 +735,43 @@
       })
     };
   }
-  // Aplica al stock los movimientos de items vendidos (sign: -1 vende, +1 devuelve)
+  // Aplica al stock los movimientos de items vendidos (sign: -1 vende, +1 devuelve).
+  // Entran y salen a su costo congelado, así el promedio ponderado no se desvía.
   function applySoldItems(d, items, sign) {
     (items || []).forEach(function (it) {
       var p = (d.products || []).find(function (x) { return x.id === it.productId; });
-      if (p) p.stock = Math.max(0, (Number(p.stock) || 0) + sign * (Number(it.qty) || 0));
+      var qty = Number(it.qty) || 0;
+      if (!p || qty <= 0) return;
+      var oldStock = Number(p.stock) || 0, oldCost = Number(p.cost) || 0;
+      var unit = it.unitCost != null ? Number(it.unitCost) || 0 : oldCost;
+      var newStock = Math.max(0, oldStock + sign * qty);
+      // sin unidades queda el último costo como referencia
+      if (newStock > 0 && unit !== oldCost) {
+        p.cost = Math.max(0, (oldStock * oldCost + (newStock - oldStock) * unit) / newStock);
+      }
+      p.stock = newStock;
+      if (sign > 0) delete p.archived; // volvió a tener unidades: vuelve a la lista
     });
+  }
+  // Edición: aplica solo la diferencia entre lo que había y lo que queda
+  function replaceSoldItems(d, oldItems, newItems) {
+    var net = {};
+    var add = function (list, sign) {
+      (list || []).forEach(function (it) {
+        var k = it.productId + '|' + it.unitCost;
+        if (!net[k]) net[k] = { productId: it.productId, unitCost: it.unitCost, n: 0 };
+        net[k].n += sign * (Number(it.qty) || 0);
+      });
+    };
+    add(oldItems, 1);
+    add(newItems, -1);
+    var all = Object.keys(net).map(function (k) { return net[k]; });
+    var pick = function (sign) {
+      return all.filter(function (x) { return x.n * sign > 0; })
+        .map(function (x) { return { productId: x.productId, unitCost: x.unitCost, qty: Math.abs(x.n) }; });
+    };
+    applySoldItems(d, pick(1), +1);
+    applySoldItems(d, pick(-1), -1);
   }
 
   // ===== Modal trabajo =====
@@ -728,7 +779,7 @@
   var jForm = {};
   function openNewJob(clientId) {
     var S = state.data.settings;
-    if (state.data.clients.length === 0) { openClientModal(null); return; }
+    if (!activeClients().length) { openClientModal(null); return; }
     jForm = {
       id: null,
       clientId: clientId || '',
@@ -750,7 +801,8 @@
   }
   function openEditJob(j) {
     var items = (j.items || []).map(function (it) {
-      return { productId: it.productId, qty: it.qty, unitPrice: it.unitPrice, unitCost: it.unitCost, warrantyMonths: it.warrantyMonths || 0 };
+      return { productId: it.productId, qty: it.qty, unitPrice: it.unitPrice, unitCost: it.unitCost, warrantyMonths: it.warrantyMonths || 0,
+        orig: { productId: it.productId, unitCost: it.unitCost } };
     });
     var labor = Math.max(0, (Number(j.price) || 0) - soldItemsTotal(items));
     jForm = {
@@ -785,7 +837,7 @@
       lockedEl.hidden = false;
       selectEl.hidden = true;
     } else {
-      var opts = '<option value="">Elegir cliente…</option>' + state.data.clients.slice()
+      var opts = '<option value="">Elegir cliente…</option>' + clientsForSelect(jForm.clientId)
         .sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); })
         .map(function (x) { return '<option value="' + esc(x.id) + '">' + esc(x.name) + '</option>'; }).join('');
       selectEl.innerHTML = opts;
@@ -881,8 +933,7 @@
       if (jForm.id) {
         var j = d.jobs.find(function (x) { return x.id === jForm.id; });
         if (!j) return;
-        applySoldItems(d, j.items, +1);   // devolver el stock de los items anteriores
-        applySoldItems(d, items, -1);     // descontar el de los nuevos
+        replaceSoldItems(d, j.items, items);
         j.category = jForm.category; j.desc = desc; j.date = date; j.price = price; j.credit = credit; j.remind = remind;
         j.items = items;
         var done = (j.dueDates || []).filter(function (x) { return x.done; });
@@ -933,11 +984,11 @@
   }
   function openSaleModal(opts) {
     opts = opts || {};
-    if (!(state.data.products || []).length) {
+    if (!activeProducts().length) {
       toast('Primero cargá productos en el catálogo de Stock.');
       return;
     }
-    if (!(state.data.clients || []).length) {
+    if (!activeClients().length) {
       toast('Primero cargá al cliente — las ventas siempre van con cliente por la garantía.');
       openClientModal(null);
       return;
@@ -949,7 +1000,7 @@
       items: [{ productId: opts.productId || '', qty: 1, unitPrice: first ? (Number(first.price) || 0) : 0, warrantyMonths: 0 }]
     };
     var sel = document.getElementById('vf-client');
-    sel.innerHTML = '<option value="">Elegir cliente…</option>' + state.data.clients.slice()
+    sel.innerHTML = '<option value="">Elegir cliente…</option>' + clientsForSelect(vForm.clientId)
       .sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); })
       .map(function (c) { return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>'; }).join('');
     sel.value = vForm.clientId || '';
@@ -1389,9 +1440,34 @@
   }
 
   // ===== Stock: helpers =====
+  function activeProducts() { return (state.data.products || []).filter(function (p) { return !p.archived; }); }
+  function productHasHistory(id) {
+    var inItems = function (x) { return (x.items || []).some(function (it) { return it.productId === id; }); };
+    var p = productById(id);
+    return !!(p && (p.adjusts || []).length) || (state.data.sales || []).some(inItems) ||
+      (state.data.jobs || []).some(inItems) || (state.data.purchases || []).some(inItems);
+  }
+  function setProductArchived(id, on) {
+    mutate(function (d) {
+      var p = (d.products || []).find(function (x) { return x.id === id; });
+      if (p) { if (on) p.archived = true; else delete p.archived; }
+    });
+  }
+  function archiveProduct(id) {
+    var p = productById(id);
+    if (!p) return;
+    if ((Number(p.stock) || 0) > 0) { toast('Todavía tiene stock. Se archiva recién cuando queda en 0.', 4000); render(); return; }
+    var pending = pendingPurchases().some(function (b) {
+      return (b.items || []).some(function (it) { return it.productId === id; });
+    });
+    if (pending) { toast('Tiene un pedido en viaje. Se archiva después de que llegue.', 4000); render(); return; }
+    setProductArchived(id, true);
+    go('stock');
+    toast('Producto archivado. Su historial se conserva.');
+  }
   function productById(id) { return (state.data.products || []).find(function (x) { return x.id === id; }); }
   function lowStockProducts() {
-    return (state.data.products || []).filter(function (p) {
+    return activeProducts().filter(function (p) {
       return (Number(p.minStock) || 0) > 0 && (Number(p.stock) || 0) <= (Number(p.minStock) || 0);
     });
   }
@@ -1416,6 +1492,7 @@
       if (qty <= 0) return;
       p.cost = oldStock + qty > 0 ? ((oldStock * oldCost) + (qty * unitCost)) / (oldStock + qty) : unitCost;
       p.stock = oldStock + qty;
+      delete p.archived; // entró mercadería: vuelve a la lista
     });
   }
 
@@ -1492,14 +1569,14 @@
       d.products = (d.products || []).filter(function (x) { return x.id !== id; });
     });
     go('stock');
-    toast('Producto eliminado. Las compras registradas se conservan.');
+    toast('Producto eliminado.');
   }
 
   // ===== Modal compra (importación en 2 pasos / compra local) =====
   var purModalEl = document.getElementById('modal-purchase');
   var buForm = {};
   function productOptions(selId) {
-    var prods = (state.data.products || []).slice().sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); });
+    var prods = (state.data.products || []).filter(function (p) { return !p.archived || p.id === selId; }).sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); });
     return '<option value="">Elegir producto…</option>' + prods.map(function (p) {
       return '<option value="' + esc(p.id) + '"' + (selId === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>';
     }).join('');
@@ -1627,7 +1704,7 @@
     });
   }
   function openPurchaseModal() {
-    if (!(state.data.products || []).length) {
+    if (!activeProducts().length) {
       toast('Primero cargá al menos un producto en el catálogo.');
       openProductModal(null);
       return;
@@ -1939,7 +2016,7 @@
     var today = todayIso();
     var remind = Number(state.data.settings.remindDays) || 0;
     return (state.data.clients || [])
-      .filter(function (c) { return c.maint && c.maint.next; })
+      .filter(function (c) { return !c.archived && c.maint && c.maint.next; })
       .map(function (c) { return { c: c, diff: daysBetween(today, c.maint.next) }; })
       .filter(function (m) { return m.diff <= remind; })
       .sort(function (a, b) { return a.diff - b.diff; });
@@ -2106,7 +2183,7 @@
   function clientRowHtml(c, bal) {
     var js = jobsOf(c.id);
     var city = (c.address || '').split('·')[0].trim();
-    var sub = (city ? city + ' · ' : '') + js.length + (js.length === 1 ? ' trabajo' : ' trabajos');
+    var sub = (c.archived ? 'Archivado · ' : '') + (city ? city + ' · ' : '') + js.length + (js.length === 1 ? ' trabajo' : ' trabajos');
     var right = bal > 0 ? fmtG(bal) : 'Al día';
     var rightCls = bal > 0 ? 'debt' : 'ok';
     return '<button type="button" class="client-row" data-client="' + esc(c.id) + '">' +
@@ -2137,6 +2214,8 @@
       if (!res.length) html += '<div class="dashed-card">No encontré clientes con «' + esc(state.search.trim()) + '».</div>';
     } else {
       var jx = D.jobs;
+      var act = activeClients();
+      var arch = D.clients.filter(function (c) { return c.archived; });
       // ① mayor deuda
       var secDeuda = D.clients
         .map(function (c) { return { c: c, bal: bal[c.id] || 0 }; })
@@ -2152,7 +2231,7 @@
       jx.forEach(function (j) {
         if (!lastJobDate[j.clientId] || j.date > lastJobDate[j.clientId]) lastJobDate[j.clientId] = j.date;
       });
-      var secTrab = D.clients
+      var secTrab = act
         .filter(function (c) { return lastJobDate[c.id]; })
         .sort(function (a, b) { return lastJobDate[a.id] < lastJobDate[b.id] ? 1 : -1; })
         .slice(0, 4);
@@ -2167,7 +2246,7 @@
           if (!lastMov[j.clientId] || p.date > lastMov[j.clientId]) lastMov[j.clientId] = p.date;
         });
       });
-      var secMov = D.clients
+      var secMov = act
         .filter(function (c) { return lastMov[c.id]; })
         .sort(function (a, b) { return lastMov[a.id] < lastMov[b.id] ? 1 : -1; })
         .slice(0, 4);
@@ -2176,16 +2255,26 @@
         html += secMov.map(function (c) { return clientRowHtml(c, bal[c.id] || 0); }).join('');
       }
       // todos A–Z
-      html += '<div class="section-label">Todos (A–Z) · ' + D.clients.length + '</div>';
-      html += D.clients.slice()
-        .sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); })
-        .map(function (c) { return clientRowHtml(c, bal[c.id] || 0); }).join('');
+      html += '<div class="section-label">Todos (A–Z) · ' + act.length + '</div>';
+      var azRows = function (list) {
+        return list.slice()
+          .sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); })
+          .map(function (c) { return clientRowHtml(c, bal[c.id] || 0); }).join('');
+      };
+      html += azRows(act);
+      if (arch.length) {
+        html += '<button type="button" class="btn-white arch-toggle js-arch-clients">' +
+          (state.showArchClients ? 'Ocultar archivados' : 'Ver archivados · ' + arch.length) + '</button>';
+        if (state.showArchClients) html += azRows(arch);
+      }
     }
 
     box.innerHTML = html;
     box.querySelectorAll('[data-client]').forEach(function (el) {
       el.addEventListener('click', function () { goClient(el.getAttribute('data-client')); });
     });
+    var archBtn = box.querySelector('.js-arch-clients');
+    if (archBtn) archBtn.addEventListener('click', function () { state.showArchClients = !state.showArchClients; render(); });
     var emptyNew = box.querySelector('.js-empty-new');
     if (emptyNew) emptyNew.addEventListener('click', function () { openClientModal(null); });
   }
@@ -2350,13 +2439,15 @@
     var wa = waLink(c.phone);
     var docVal = (c.ci || '').trim() || '—';
     var telVal = (c.phone || '').trim() || '—';
-    var delLabel = state.confirmKey === 'delc:' + c.id ? '¿Seguro? Tocá otra vez' : 'Eliminar';
+    var delLabel = state.confirmKey === 'delc:' + c.id ? '¿Seguro? Tocá otra vez' : (clientHasHistory(c.id) ? 'Archivar' : 'Eliminar');
 
     var html = '<div class="detail-header">' +
       '<button type="button" class="btn-white js-back"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>Volver</button>' +
       '<div class="spacer"></div>' +
       '<button type="button" class="btn-white js-edit-client">Editar</button>' +
-      '<button type="button" class="btn-danger-outline js-del-client">' + esc(delLabel) + '</button></div>';
+      (c.archived ? '<button type="button" class="btn-white js-unarch-client">Recuperar</button>'
+        : '<button type="button" class="btn-danger-outline js-del-client">' + esc(delLabel) + '</button>') + '</div>';
+    if (c.archived) html += '<div class="arch-note">Cliente archivado: no aparece en la lista, pero su historial y sus deudas se conservan.</div>';
 
     html += '<div class="info-card"><div class="info-card-top">' +
       '<div class="avatar-lg">' + esc(initials(c.name)) + '</div>' +
@@ -2426,7 +2517,7 @@
       esc(bal > 0 ? fmtG(bal) : 'Al día ✓') + '</span></div>';
 
     html += '<button type="button" class="btn-big-primary js-client-new-job">+ Nuevo trabajo para este cliente</button>';
-    if ((state.data.products || []).length) {
+    if (activeProducts().length) {
       html += '<button type="button" class="btn-big-sale js-client-sale">🛒 Vender producto del stock</button>';
     }
     if (bal > 0) {
@@ -2461,19 +2552,34 @@
     box.querySelectorAll('[data-loc-clear]').forEach(function (el) {
       el.addEventListener('click', function () { clearLocation(el.getAttribute('data-loc-clear')); });
     });
-    box.querySelector('.js-del-client').addEventListener('click', function () {
+    var delCliBtn = box.querySelector('.js-del-client');
+    if (delCliBtn) delCliBtn.addEventListener('click', function () {
       confirm2('delc:' + c.id, function () {
-        jobsOf(c.id).forEach(function (x) { delOwnerPhotos(x); });
+        // con trabajos o ventas se archiva: así no se pierde a quién se le vendió
+        if (clientHasHistory(c.id)) {
+          mutate(function (d) {
+            var x = d.clients.find(function (y) { return y.id === c.id; });
+            if (x) x.archived = true;
+          });
+          go('clientes');
+          toast('Cliente archivado. Su historial se conserva.');
+          return;
+        }
         delOwnerPhotos(c);
         mutate(function (d) {
           d.clients = d.clients.filter(function (x) { return x.id !== c.id; });
-          d.jobs = d.jobs.filter(function (x) { return x.clientId !== c.id; });
-          // se borra el historial; lo vendido salió de verdad, el stock no se toca
-          d.sales = (d.sales || []).filter(function (x) { return x.clientId !== c.id; });
         });
         go('clientes');
         toast('Cliente eliminado.');
       });
+    });
+    var unarchCli = box.querySelector('.js-unarch-client');
+    if (unarchCli) unarchCli.addEventListener('click', function () {
+      mutate(function (d) {
+        var x = d.clients.find(function (y) { return y.id === c.id; });
+        if (x) delete x.archived;
+      });
+      toast('Cliente recuperado.');
     });
     box.querySelector('.js-client-new-job').addEventListener('click', function () {
       openNewJob(c.id);
@@ -2692,7 +2798,7 @@
       '<span class="reg-open-main"><span class="reg-open-title">Finanzas del negocio</span>' +
       '<span class="reg-open-sub">Caja, resultado, gastos y registro mensual</span></span>' +
       '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>';
-    var nProds = (state.data.products || []).length;
+    var nProds = activeProducts().length;
     var nPend = pendingPurchases().length;
     html += '<button type="button" class="reg-open" data-go="stock">' +
       '<span class="reg-open-main"><span class="reg-open-title">Stock y productos' +
@@ -3480,7 +3586,7 @@
   // ===== Render: Stock =====
   function productRowHtml(p) {
     var stock = Number(p.stock) || 0;
-    var low = (Number(p.minStock) || 0) > 0 && stock <= (Number(p.minStock) || 0);
+    var low = !p.archived && (Number(p.minStock) || 0) > 0 && stock <= (Number(p.minStock) || 0);
     var thumb = (p.photos || []).length ? (state.photoCache[p.photos[0].id] || PIXEL) : '';
     return '<button type="button" class="prod-row" data-product="' + esc(p.id) + '">' +
       (thumb ? '<img class="prod-thumb" alt="" src="' + esc(thumb) + '">' :
@@ -3493,7 +3599,8 @@
   }
   function renderStock() {
     var box = document.getElementById('stock-content');
-    var prods = (state.data.products || []).slice()
+    var archP = (state.data.products || []).filter(function (p) { return p.archived; });
+    var prods = activeProducts()
       .sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); });
     prods.forEach(function (p) { if ((p.photos || []).length) loadPhotos([p.photos[0]]); });
     var pend = pendingPurchases();
@@ -3524,8 +3631,15 @@
       html += '<div class="inv-line">Plata en stock (al costo): <span class="mono">' + esc(fmtG(totVal)) + '</span></div>';
       html += prods.map(productRowHtml).join('');
     }
+    if (archP.length) {
+      html += '<button type="button" class="btn-white arch-toggle js-arch-products">' +
+        (state.showArchProducts ? 'Ocultar archivados' : 'Ver archivados · ' + archP.length) + '</button>';
+      if (state.showArchProducts) html += archP.map(productRowHtml).join('');
+    }
 
     box.innerHTML = html;
+    var archBtn = box.querySelector('.js-arch-products');
+    if (archBtn) archBtn.addEventListener('click', function () { state.showArchProducts = !state.showArchProducts; render(); });
     var comprasBtn = box.querySelector('.js-goto-compras');
     if (comprasBtn) comprasBtn.addEventListener('click', function () { go('compras'); });
     box.querySelector('.js-new-product').addEventListener('click', function () { openProductModal(null); });
@@ -3543,14 +3657,16 @@
     if (!p) { go('stock'); return; }
     loadPhotos(p.photos);
     var stock = Number(p.stock) || 0;
-    var low = (Number(p.minStock) || 0) > 0 && stock <= (Number(p.minStock) || 0);
-    var delLabel = state.confirmKey === 'delprod:' + p.id ? '¿Seguro? Tocá otra vez' : 'Eliminar';
+    var low = !p.archived && (Number(p.minStock) || 0) > 0 && stock <= (Number(p.minStock) || 0);
+    var delLabel = state.confirmKey === 'delprod:' + p.id ? '¿Seguro? Tocá otra vez' : (productHasHistory(p.id) ? 'Archivar' : 'Eliminar');
 
     var html = '<div class="detail-header">' +
       '<button type="button" class="btn-white js-back"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>Volver</button>' +
       '<div class="spacer"></div>' +
       '<button type="button" class="btn-white js-edit-product">Editar</button>' +
-      '<button type="button" class="btn-danger-outline js-del-product">' + esc(delLabel) + '</button></div>';
+      (p.archived ? '<button type="button" class="btn-white js-unarch-product">Recuperar</button>'
+        : '<button type="button" class="btn-danger-outline js-del-product">' + esc(delLabel) + '</button>') + '</div>';
+    if (p.archived) html += '<div class="arch-note">Producto archivado: no aparece en Stock ni al vender, pero su historial se conserva.</div>';
 
     html += '<div class="info-card"><div class="info-card-top">' +
       '<div class="info-main"><div class="info-name">' + esc(p.name) + '</div>' +
@@ -3651,15 +3767,23 @@
           return '<div class="regd-row"><div class="regd-main">' +
             '<div class="regd-name">− ' + esc(String(a.qty)) + (a.qty === 1 ? ' unidad' : ' unidades') + '</div>' +
             '<div class="regd-sub">' + esc((a.reason || '') + ' · ' + dd(a.date)) + '</div></div>' +
-            '<span class="regd-amt mono red">− ' + esc(fmtG((Number(a.qty) || 0) * (Number(p.cost) || 0))) + '</span></div>';
+            '<span class="regd-amt mono red">− ' + esc(fmtG((Number(a.qty) || 0) * (a.cost != null ? Number(a.cost) : (Number(p.cost) || 0)))) + '</span></div>';
         }).join('') + '</div></div>';
     }
 
     box.innerHTML = html;
     box.querySelector('.js-back').addEventListener('click', function () { go('stock'); });
     box.querySelector('.js-edit-product').addEventListener('click', function () { openProductModal(p); });
-    box.querySelector('.js-del-product').addEventListener('click', function () {
-      confirm2('delprod:' + p.id, function () { delProduct(p.id); });
+    var delPrBtn = box.querySelector('.js-del-product');
+    if (delPrBtn) delPrBtn.addEventListener('click', function () {
+      confirm2('delprod:' + p.id, function () {
+        if (productHasHistory(p.id)) archiveProduct(p.id); else delProduct(p.id);
+      });
+    });
+    var unarchPr = box.querySelector('.js-unarch-product');
+    if (unarchPr) unarchPr.addEventListener('click', function () {
+      setProductArchived(p.id, false);
+      toast('Producto recuperado.');
     });
     box.querySelector('.js-adjust').addEventListener('click', function () { openAdjustModal(p.id); });
     var sellBtn = box.querySelector('.js-sell-product');
@@ -3973,11 +4097,16 @@
     var photos = (d.photos && typeof d.photos === 'object' && !Array.isArray(d.photos)) ? d.photos : {};
     delete d.photos;
     var nF = Object.keys(photos).length;
+    // primero los datos: si no entran, no se toca nada de lo que ya había
+    if (!persist(d)) {
+      ajustesMsg = 'No se importó: la memoria está llena. Tus datos anteriores siguen intactos.';
+      render();
+      return;
+    }
     _pp = {};
     idbClear().then(function () {
       return Promise.all(Object.keys(photos).map(function (id) { return idbPut(id, photos[id]); }));
-    }).catch(function () {});
-    persist(d);
+    }).catch(function () { toast('⚠ Los datos se importaron, pero algunas fotos no se pudieron guardar.', 7000); });
     state.data = d;
     state.photoCache = photos;
     state.viewer = null;
@@ -4125,7 +4254,7 @@
 
     // Pie con logo + versión
     html += '<div class="ajustes-footer"><img src="assets/jgm-logo.png" alt="JGM SERVICIOS">' +
-      '<span>Gestor de clientes, cobros y stock · v0.2.0</span></div>';
+      '<span>Gestor de clientes, cobros y stock · v0.2.1</span></div>';
 
     box.innerHTML = html;
 
@@ -4327,8 +4456,8 @@
   document.getElementById('vf-add-both').addEventListener('click', function () {
     // agrega motor y bomba juntos ("ambas"), cada uno con su precio sugerido
     var byCat = function (cat) {
-      return (state.data.products || []).find(function (p) { return p.category === cat && (Number(p.stock) || 0) > 0; }) ||
-        (state.data.products || []).find(function (p) { return p.category === cat; });
+      return activeProducts().find(function (p) { return p.category === cat && (Number(p.stock) || 0) > 0; }) ||
+        activeProducts().find(function (p) { return p.category === cat; });
     };
     var motor = byCat('Motor'), bomba = byCat('Bomba');
     vForm.items.push({ productId: motor ? motor.id : '', qty: 1, unitPrice: motor ? (Number(motor.price) || 0) : 0, warrantyMonths: 0 });
@@ -4738,7 +4867,10 @@
   function enterApp(pin) {
     sessionPin = pin;
     if (!deviceRegistered() && devices().length >= 4) { showDeviceLimit(pin); return; }
-    registerDeviceIfNeeded();
+    // con la memoria llena igual hay que poder entrar (para sacar una copia)
+    try { registerDeviceIfNeeded(); } catch (e) { if (!(e instanceof StorageFullError)) throw e; }
+    // pedir al navegador que no borre los datos si le falta espacio
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {}); } catch (e) {}
     unlocked = true;
     lockEl.hidden = true;
     appEl.hidden = false;

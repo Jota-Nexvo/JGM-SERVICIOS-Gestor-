@@ -1980,7 +1980,7 @@ button, input, textarea, select { font-family: inherit; }
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.2s ease;
-  z-index: 90;
+  z-index: 250; /* sobre modales y visor, debajo del bloqueo */
   max-width: calc(100vw - 32px);
   text-align: center;
 }
@@ -1995,4 +1995,14 @@ button, input, textarea, select { font-family: inherit; }
   .main { padding-bottom: 28px; }
   .content { padding: 22px 28px 30px; }
   .toast { bottom: 40px; }
+}
+
+/* ===== Archivados ===== */
+.arch-toggle { width: 100%; justify-content: center; }
+.arch-note {
+  background: #EEF1F7;
+  border-radius: 12px;
+  padding: 11px 14px;
+  font-size: 13px;
+  color: #55607C;
 }

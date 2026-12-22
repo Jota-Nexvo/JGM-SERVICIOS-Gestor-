@@ -6,15 +6,11 @@
 > algo importante. Si alguna vez perdés el chat, **este archivo es la memoria del
 > proyecto.**
 >
-> **Última actualización:** 2026-07-11 — **AMPLIACIÓN COMPLETA (Etapas A, B y
-> C, v0.2.0)** en la rama `claude/manager-app-features-v52uqa`, lista para
-> mergear: cobranza por WhatsApp + estado de cuenta + vibración (A),
-> mantenimiento periódico (B), y el punto principal (C): gastos + personal,
-> stock con importaciones de China (2 pasos con prorrateo y conjuntos
-> motor+bomba), ventas con garantía integradas a Cobros, productos dentro de
-> trabajos, y Finanzas con caja real y estado de resultados. Barra de
-> navegación nueva: Inicio · Clientes · Cobros · Stock · Finanzas (Ajustes en
-> el engranaje del header). Ver secciones 4 y 11.
+> **Última actualización:** 2026-12-22 — en curso la **ampliación «Ficha de
+> producto y control de salidas» (v0.3.0)**, 7 etapas en la rama
+> `claude/awesome-keller-x0dc43`. Ver sección 12: qué está hecho, qué falta y
+> todas las decisiones del dueño. La ampliación anterior (Etapas A–D, v0.2.0)
+> ya está publicada.
 
 ## 1. Qué es
 
@@ -30,14 +26,13 @@ dispositivo.
 - **Repositorio:** `Jota-Nexvo/JGM-SERVICIOS-Gestor-` (GitHub)
 - **Publicada:** la app se mergeó a `main` (PR #2, "publicación para instalar")
   y el dueño ya la usa instalada en el celular. Funciona de maravilla según él.
-- **Rama de trabajo actual:** `claude/manager-app-features-v52uqa` (la
-  ampliación por etapas — ver sección 11).
+- **Rama de trabajo actual:** `claude/awesome-keller-x0dc43` (ver sección 12).
 - El paquete de diseño original (prototipo de referencia) está en
   `Gestor de clientes y pagos.zip`, en la raíz del repo.
 
 ### Para retomar en una sesión nueva
 Decile a Claude Code: *"Lee CONTEXTO-PROYECTO.md y README.md de este repo,
-estamos trabajando en la rama `claude/manager-app-features-v52uqa`."* Con eso
+estamos trabajando en la rama `claude/awesome-keller-x0dc43`."* Con eso
 alcanza para que entienda todo el historial sin releer los commits uno por uno.
 
 ### ⚠ Regla de trabajo con el dueño (NO olvidar)
@@ -320,8 +315,8 @@ Fases del plan original (todas hechas):
   tarjetas de venta y de trabajo; la ficha del producto muestra "Garantías
   vigentes" (cliente + vencimiento) y el historial "Ventas de este producto"
   (directas y dentro de trabajos).
-- **Las fichas del día a día NO muestran costos ni ganancia** — solo precios
-  de venta (decisión del dueño; la ganancia vive en el estado de resultados).
+- **Las fichas de cliente NO muestran costos ni ganancia** — solo precios de
+  venta. (Cambiado en 2026-12: en **Stock** sí se ven siempre; ver sección 12.)
 - `absorbOverlay(modal)`: generalización del fix de historial de C2, aplicado
   también a guardar trabajo nuevo y venta (modal → ficha sin carrera).
 
@@ -625,3 +620,66 @@ por el dueño — no re-preguntar.
     **C4 Finanzas: HECHA** → **C5 integraciones: HECHA**.
     **LA AMPLIACIÓN COMPLETA (A+B+C) ESTÁ TERMINADA Y VERIFICADA** — falta
     solo que el dueño la pruebe y se mergee a main para publicarla.
+
+## 12. Ficha de producto y control de salidas (2026-12, v0.3.0)
+
+**Pedido del dueño:** entrar a un producto (ej. un motor) y ver cuánto entró,
+cuánto salió, cuánto queda, a qué cliente se vendió, cuándo, a qué precio, con
+qué costo y qué ganancia dejó.
+
+**Se trabaja etapa por etapa: mostrar cada una con capturas y esperar su
+aprobación antes de seguir.**
+
+- [x] **1. Corrección de errores** (v0.2.1)
+- [ ] **2. Ficha del producto**: pestañas Resumen / Salidas / Movimientos
+      (kardex con saldo) y ficha técnica. `productMovements(id)` es la única
+      fuente. Lo que no cuadre se muestra como «Diferencia sin registro».
+- [ ] **3. Ventas y precios**: precio revendedor, «con instalación», editar
+      venta, descuento sobre lista (`listPrice`), serie opcional, garantía por
+      producto.
+- [ ] **4. Stock y compras**: buscador y filtros, stock inicial, conteo físico,
+      detalle y edición de compra.
+- [ ] **5. Garantías y devoluciones**: cambio, devolución, Fallados, «Productos
+      comprados» en la ficha del cliente.
+- [ ] **6. Informe de salidas** y comprobante de venta en PDF.
+- [ ] **7. Ayudante**: copia en su celular y unión por archivo.
+
+### Decisiones del dueño (no volver a preguntar)
+
+- **Costos y ganancia siempre visibles en Stock**; en las fichas de cliente
+  siguen sin mostrarse.
+- «Dónde se vendió» = a qué cliente y si se instaló. La ubicación vive en la
+  ficha del cliente.
+- Un producto por modelo y marca. Datos técnicos: marca, modelo, potencia,
+  voltaje, medidas y rendimiento. Nada más.
+- Control por cantidad siempre; número de serie opcional.
+- Dos precios (público y revendedor), se elige en cada venta. Un solo mínimo:
+  avisa y marca, no bloquea.
+- Aviso solo por stock mínimo.
+- Motores previos: stock inicial con costo real o estimado; con estimado, la
+  ganancia lleva la marca «estimada».
+- Garantía: meses fijos por producto. Hay cambio por garantía y devolución; el
+  fallado va a «Fallados».
+- Clientes y productos con historial se **archivan**, no se borran.
+- Informe en PDF y texto por WhatsApp. Comprobante en PDF con logo, teléfono,
+  RUC y razón social, condiciones de garantía, saldo y vencimiento, y la leyenda
+  «No es factura».
+- El ayudante usa su propio celular: ve y carga todo, no borra, corrige solo lo
+  suyo que no envió. Se une por archivo, sin servidor y con deshacer. No se
+  registra quién cargó. El celular del dueño es el principal.
+
+### Etapa 1 — qué cambió en `js/app.js`
+
+- `persist()` devuelve si pudo guardar. `mutate()` avisa y lanza
+  `StorageFullError` con la memoria llena: el formulario queda abierto y no
+  aparece un «guardado» falso. `applyImport()` guarda antes de tocar las fotos.
+- Cambiar el producto de una fila al editar un trabajo descarta el costo
+  congelado del anterior (`it.orig` lo conserva si se vuelve al original).
+- `applySoldItems()` mueve unidades a su costo congelado, con promedio ponderado.
+  `replaceSoldItems()` aplica solo la diferencia al editar.
+- Campo opcional `archived: true` en `clients[]` y `products[]`. Un producto se
+  archiva solo con stock 0 y sin pedido en viaje, y vuelve solo a la lista si
+  recupera unidades. La deuda de un cliente archivado sigue en Cobros.
+- Las mermas de la ficha usan `adjusts[].cost`, igual que Finanzas.
+- El `toast` queda por encima de los modales (antes los tapaba).
+- Cache del service worker → `jgm-gestor-v9`.
