@@ -2080,3 +2080,9 @@ button.cat-chip { font-family: inherit; }
 .bought[open] > summary { margin-bottom: 8px; }
 .regd-sub.wrap { white-space: normal; margin-bottom: 3px; }
 .job-actions { flex-wrap: wrap; }
+
+/* ===== Informe de salidas y datos del negocio ===== */
+.biz-f { display: block; }
+.rank-n { width: 20px; flex-shrink: 0; font-weight: 700; color: #6B7690; font-size: 13px; }
+.share-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.share-row .btn-white { justify-content: center; }

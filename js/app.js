@@ -443,6 +443,7 @@
       personal: ['Personales', 'Tu equipo de trabajo'],
       stock: ['Stock', 'Productos para la venta'],
       producto: ['Producto', ''],
+      salidas: ['Informe de salidas', 'Qué se vendió, a quién y cuánto dejó'],
       fallados: ['Fallados', 'Unidades por garantía o devolución'],
       compras: ['Compras', 'Pedidos e ingresos de mercadería'],
       ajustes: ['Ajustes', 'Configuración y respaldo']
@@ -471,7 +472,7 @@
     // cliente y producto quedan un nivel más adentro de donde se los abrió
     if (v === 'cliente' && state.clientFrom) return viewDepthOf(state.clientFrom.view) + 1;
     if (v === 'producto' && state.prodFrom) return viewDepthOf(state.prodFrom.view) + 1;
-    if (v === 'cliente' || v === 'regmes' || v === 'gastos' || v === 'producto' || v === 'compras' || v === 'fallados') return 2;
+    if (v === 'cliente' || v === 'regmes' || v === 'gastos' || v === 'producto' || v === 'compras' || v === 'fallados' || v === 'salidas') return 2;
     if (v === 'personal') return 3; // se entra desde Gastos
     return 1;
   }
@@ -551,7 +552,7 @@
     state.prodFrom = from || null;
     syncViewHistory('producto');
     state.view = 'producto';
-    if (state.productId !== id || !tab) state.prodTab = tab || 'resumen';
+    state.prodTab = tab || 'resumen';
     state.productId = id;
     state.confirmKey = null;
     render();
@@ -1652,7 +1653,7 @@
   function productMovements(id, data) {
     var D = data || state.data;
     var p = (D.products || []).find(function (x) { return x.id === id; });
-    var moves = [], transit = 0, lastBuy = null, failed = 0, failLoss = 0;
+    var moves = [], transit = 0, lastBuy = null, failed = 0, failLoss = 0, rets = [], losses = [];
     (D.purchases || []).forEach(function (b) {
       (b.items || []).forEach(function (it) {
         if (it.productId !== id) return;
@@ -1690,9 +1691,11 @@
         var ex = r.type === 'exchange', cost = Number(r.cost) || 0;
         var base = { clientId: doc.clientId, qty: 1, cost: cost, est: !!r.est, reason: r.reason || '' };
         moves.push(Object.assign({ kind: ex ? 'swap' : 'back', date: r.date, order: 1.5, delta: ex ? -1 : r.to === 'stock' ? 1 : 0, priced: r.to === 'stock' }, base));
-        if (isFailed(r)) { failLoss += cost; if (!r.fix) failed++; }
+        if (!ex) rets.push({ clientId: doc.clientId, date: r.date, amount: Number(r.amount) || 0, cost: Number(r.unitCost) || 0 });
+        if (isFailed(r)) { failLoss += cost; losses.push({ date: r.date, amount: cost }); if (!r.fix) failed++; }
         if (r.fix && r.fix.status === 'repaired') {
           failLoss -= cost;
+          losses.push({ date: r.fix.date, amount: -cost });
           moves.push(Object.assign({ kind: 'fixed', date: r.fix.date, order: 1.7, delta: 1, priced: true }, base));
         }
       });
@@ -1714,7 +1717,7 @@
     var prices = sales.map(function (m) { return m.price; });
     var out = sum(sales, 'qty'), revenue = sum(sales, 'net'), gross = sum(sales, 'total'), profit = sum(sales, 'profit');
     return {
-      moves: moves, sales: sales, transit: transit, lastBuy: lastBuy, diff: bal,
+      moves: moves, sales: sales, rets: rets, losses: losses, transit: transit, lastBuy: lastBuy, diff: bal,
       entered: sum(moves.filter(function (m) { return m.delta > 0 && (m.kind === 'buy' || m.kind === 'adjust'); }), 'qty'),
       back: sum(sales, 'back'), swaps: sum(sales, 'swaps'), failed: failed, failLoss: failLoss,
       out: out, lost: sum(moves.filter(function (m) { return m.kind === 'adjust' && m.delta < 0; }), 'qty'),
@@ -2722,27 +2725,287 @@
     }
     return lines.join('\n');
   }
-  function copyStatement(text) {
+  function copyText(what, text) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text)
-        .then(function () { toast('Estado de cuenta copiado — pegalo donde quieras.'); })
-        .catch(function () { window.prompt('Copiá el estado de cuenta:', text); });
+        .then(function () { toast(what + ' copiado — pegalo donde quieras.'); })
+        .catch(function () { window.prompt('Copiá el texto:', text); });
     } else {
-      window.prompt('Copiá el estado de cuenta:', text);
+      window.prompt('Copiá el texto:', text);
     }
   }
-  function shareStatement(cid) {
-    var text = accountStatement(cid);
+  function shareText(what, text) {
     if (!text) return;
     if (navigator.share) {
-      navigator.share({ title: 'Estado de cuenta — JGM SERVICIOS', text: text })
+      navigator.share({ title: what + ' — JGM SERVICIOS', text: text })
         .catch(function (err) {
           if (err && err.name === 'AbortError') return; // el usuario canceló
-          copyStatement(text);
+          copyText(what, text);
         });
     } else {
-      copyStatement(text);
+      copyText(what, text);
     }
+  }
+  function shareStatement(cid) { shareText('Estado de cuenta', accountStatement(cid)); }
+  // Comparte un archivo por el menú del celular; si no se puede, lo descarga.
+  // Devuelve una promesa: true si salió, false si el usuario canceló.
+  function shareFile(blob, name, title) {
+    var file;
+    try { file = new File([blob], name, { type: blob.type }); } catch (e) { file = null; }
+    if (file && navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+      return navigator.share({ files: [file], title: title }).then(function () { return true; }).catch(function (err) {
+        if (err && err.name === 'AbortError') return false;
+        downloadBlob(blob, name);
+        return true;
+      });
+    }
+    downloadBlob(blob, name);
+    return Promise.resolve(true);
+  }
+
+  // ===== PDF (generador propio, sin librerías) =====
+  // A4 en puntos, con Helvetica (viene en todo lector de PDF). Esas fuentes no
+  // tienen el signo ₲: en los PDF los montos van con «Gs.».
+  var PDF_W = 595, PDF_H = 842, PDF_M = 40;
+  var HELV = [278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584];
+  var HELV_B = [278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584];
+  var PDF_MAP = { '—': 151, '–': 150, '•': 149, '…': 133, '“': 147, '”': 148, '‘': 145, '’': 146, '€': 128 };
+  function pdfClean(t) {
+    return String(t == null ? '' : t).replace(/₲\s*/g, 'Gs. ').replace(/−/g, '-').replace(/[\r\n\t]+/g, ' ')
+      .split('').filter(function (c) { return PDF_MAP[c] || (c >= ' ' && c <= '~') || (c >= '\u00a1' && c <= 'ÿ'); }).join('');
+  }
+  function pdfWidth(t, size, bold) {
+    var tab = bold ? HELV_B : HELV, w = 0;
+    pdfClean(t).split('').forEach(function (c) {
+      var k = c.normalize ? c.normalize('NFD').charCodeAt(0) : c.charCodeAt(0);
+      w += k >= 32 && k <= 126 ? tab[k - 32] : c === '—' ? 1000 : c === '·' ? 278 : 556;
+    });
+    return w * size / 1000;
+  }
+  function pdfWrap(t, width, size, bold) {
+    var out = [];
+    String(t == null ? '' : t).split(/\n/).forEach(function (par) {
+      var line = '';
+      pdfClean(par).split(/\s+/).forEach(function (word) {
+        while (pdfWidth(word, size, bold) > width) { // palabra más larga que el renglón
+          var n = word.length;
+          while (n > 1 && pdfWidth(word.slice(0, n), size, bold) > width) n--;
+          if (line) { out.push(line); line = ''; }
+          out.push(word.slice(0, n));
+          word = word.slice(n);
+        }
+        var next = line ? line + ' ' + word : word;
+        if (pdfWidth(next, size, bold) > width) { out.push(line); line = word; } else line = next;
+      });
+      out.push(line);
+    });
+    return out;
+  }
+  function newPdf(logo) {
+    var pages = [], cur;
+    var n2 = function (n) { return (Math.round(n * 100) / 100).toString(); };
+    var rgb = function (hex) { return [1, 3, 5].map(function (i) { return n2(parseInt(hex.substr(i, 2), 16) / 255); }).join(' '); };
+    var api = {
+      y: 0,
+      page: function () { cur = []; pages.push(cur); api.y = PDF_M; return api; },
+      // pide lugar para h puntos; si no entra, pasa a otra hoja
+      need: function (h) { if (api.y + h > PDF_H - 56) { api.page(); return true; } return false; },
+      text: function (x, y, t, o) {
+        o = o || {};
+        var size = o.size || 10, str = pdfClean(t);
+        if (o.align === 'right') x -= pdfWidth(str, size, o.bold);
+        if (o.align === 'center') x -= pdfWidth(str, size, o.bold) / 2;
+        var esc2 = str.split('').map(function (c) {
+          var k = PDF_MAP[c] || c.charCodeAt(0);
+          return c === '(' || c === ')' || c === '\\' ? '\\' + c : k < 127 ? c : '\\' + ('000' + k.toString(8)).slice(-3);
+        }).join('');
+        cur.push('BT /' + (o.bold ? 'F2' : 'F1') + ' ' + size + ' Tf ' + rgb(o.color || '#232A56') + ' rg ' + n2(x) + ' ' + n2(PDF_H - y) + ' Td (' + esc2 + ') Tj ET');
+        return api;
+      },
+      line: function (x1, y1, x2, y2, color) {
+        cur.push('0.7 w ' + rgb(color || '#DCE3F0') + ' RG ' + n2(x1) + ' ' + n2(PDF_H - y1) + ' m ' + n2(x2) + ' ' + n2(PDF_H - y2) + ' l S');
+        return api;
+      },
+      rect: function (x, y, w, h, color) {
+        cur.push(rgb(color) + ' rg ' + n2(x) + ' ' + n2(PDF_H - y - h) + ' ' + n2(w) + ' ' + n2(h) + ' re f');
+        return api;
+      },
+      logo: function (x, y, h) {
+        if (logo) cur.push('q ' + n2(h * logo.w / logo.h) + ' 0 0 ' + n2(h) + ' ' + n2(x) + ' ' + n2(PDF_H - y - h) + ' cm /Im1 Do Q');
+        return api;
+      },
+      // foot(api, n, total): pie de cada hoja
+      blob: function (foot) {
+        pages.forEach(function (pg, i) { cur = pg; if (foot) foot(api, i + 1, pages.length); });
+        var objs = [], parts = [], off = [], len = 0;
+        var add = function (o) { objs.push(o); return objs.length; };
+        add('<< /Type /Catalog /Pages 2 0 R >>');
+        add('');
+        add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+        add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+        var im = logo ? add(['<< /Type /XObject /Subtype /Image /Width ' + logo.w + ' /Height ' + logo.h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + logo.bytes.length + ' >>\nstream\n', logo.bytes, '\nendstream']) : 0;
+        var kids = pages.map(function (pg) {
+          var body = pg.join('\n');
+          var c = add('<< /Length ' + body.length + ' >>\nstream\n' + body + '\nendstream');
+          return add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + PDF_W + ' ' + PDF_H + '] /Contents ' + c + ' 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >>' + (im ? ' /XObject << /Im1 ' + im + ' 0 R >>' : '') + ' >> >>');
+        });
+        objs[1] = '<< /Type /Pages /Count ' + kids.length + ' /Kids [' + kids.map(function (k) { return k + ' 0 R'; }).join(' ') + '] >>';
+        var push = function (x) { parts.push(x); len += x.length; }; // todo el texto es ASCII
+        push('%PDF-1.4\n');
+        objs.forEach(function (o, i) {
+          off.push(len);
+          push((i + 1) + ' 0 obj\n');
+          (Array.isArray(o) ? o : [o]).forEach(push);
+          push('\nendobj\n');
+        });
+        var xref = len;
+        push('xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n' + off.map(function (n) { return ('0000000000' + n).slice(-10) + ' 00000 n \n'; }).join(''));
+        push('trailer\n<< /Size ' + (objs.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF');
+        return new Blob(parts, { type: 'application/pdf' });
+      }
+    };
+    return api.page();
+  }
+  // Logo en JPEG para los PDF (se prepara una sola vez). Sin logo, sigue igual.
+  var _pdfLogo = null;
+  function pdfLogo() {
+    if (_pdfLogo) return _pdfLogo;
+    _pdfLogo = new Promise(function (ok) {
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var c = document.createElement('canvas');
+          c.width = c.height = 320;
+          var g = c.getContext('2d');
+          g.fillStyle = '#FFFFFF';
+          g.fillRect(0, 0, 320, 320);
+          g.drawImage(img, 0, 0, 320, 320);
+          var bin = atob(c.toDataURL('image/jpeg', 0.9).split(',')[1]), bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          ok({ w: 320, h: 320, bytes: bytes });
+        } catch (e) { ok(null); }
+      };
+      img.onerror = function () { _pdfLogo = null; ok(null); };
+      img.src = 'assets/jgm-logo.png';
+    });
+    return _pdfLogo;
+  }
+  // [clave en settings.business, etiqueta, ejemplo]
+  var BIZ_FIELDS = [
+    ['phone', 'Teléfono / WhatsApp', 'Ej.: 09XX XXX XXX'], ['owner', 'Razón social', 'Como figura en el RUC'], ['ruc', 'RUC', 'Ej.: 1234567-8'],
+    ['terms', 'Condiciones de garantía', 'Ej.: cubre defectos de fábrica; no cubre golpes, rayos ni instalación hecha por terceros.']
+  ];
+  // Encabezado común: logo, datos del negocio y título
+  function pdfHead(doc, title, right) {
+    var b = state.data.settings.business || {}, y = PDF_M + 14;
+    doc.logo(PDF_M, PDF_M - 8, 74);
+    doc.text(PDF_M + 88, y, 'JGM SERVICIOS', { size: 15, bold: true });
+    [b.owner, b.ruc ? 'RUC: ' + b.ruc : '', b.phone ? 'Tel. / WhatsApp: ' + b.phone : ''].filter(Boolean).forEach(function (t) {
+      y += 14;
+      doc.text(PDF_M + 88, y, t, { size: 9.5, color: '#55607C' });
+    });
+    doc.text(PDF_W - PDF_M, PDF_M + 14, title, { size: 14, bold: true, align: 'right' });
+    (right || []).forEach(function (t, i) { doc.text(PDF_W - PDF_M, PDF_M + 30 + i * 13, t, { size: 9.5, align: 'right', color: '#55607C' }); });
+    doc.y = PDF_M + 84;
+    doc.line(PDF_M, doc.y, PDF_W - PDF_M, doc.y);
+    doc.y += 20;
+  }
+  function pdfFoot(left) {
+    return function (d, n, total) {
+      d.line(PDF_M, PDF_H - 44, PDF_W - PDF_M, PDF_H - 44);
+      d.text(PDF_M, PDF_H - 30, left, { size: 8.5, color: '#55607C' });
+      d.text(PDF_W - PDF_M, PDF_H - 30, 'Hoja ' + n + ' de ' + total, { size: 8.5, align: 'right', color: '#55607C' });
+    };
+  }
+  // Tabla: cols = [{ t, x, w, right }], filas = [[celda, …]]; una celda puede ser
+  // { t, sub: [líneas chicas], bold, color }
+  function pdfTable(doc, cols, rows) {
+    var head = function () {
+      doc.rect(PDF_M, doc.y - 11, PDF_W - 2 * PDF_M, 18, '#EEF1F7');
+      cols.forEach(function (c) { doc.text(c.right ? c.x + c.w - 4 : c.x + 4, doc.y + 1.5, c.t, { size: 8.5, bold: true, align: c.right ? 'right' : '' }); });
+      doc.y += 21;
+    };
+    doc.need(60);
+    head();
+    rows.forEach(function (row) {
+      var cells = row.map(function (v, i) {
+        v = v && typeof v === 'object' ? v : { t: v };
+        var lines = pdfWrap(v.t, cols[i].w - 8, 9.5, v.bold).map(function (t) { return { t: t, bold: v.bold, color: v.color }; });
+        (v.sub || []).forEach(function (x) { pdfWrap(x, cols[i].w - 8, 8.5).forEach(function (t) { lines.push({ t: t, size: 8.5, color: '#55607C' }); }); });
+        return lines;
+      });
+      var h = Math.max.apply(null, cells.map(function (c) { return c.length; })) * 12.5 + 7;
+      if (doc.need(h)) { doc.y += 12; head(); }
+      cells.forEach(function (lines, i) {
+        lines.forEach(function (l, k) {
+          doc.text(cols[i].right ? cols[i].x + cols[i].w - 4 : cols[i].x + 4, doc.y + k * 12.5, l.t, { size: l.size || 9.5, bold: l.bold, color: l.color, align: cols[i].right ? 'right' : '' });
+        });
+      });
+      doc.y += h;
+      doc.line(PDF_M, doc.y - 12, PDF_W - PDF_M, doc.y - 12);
+      doc.y += 3;
+    });
+  }
+  function fileSlug(t) { return norm(t || '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'cliente'; }
+
+  // ===== Comprobante de venta (PDF, sin costos ni ganancia) =====
+  function receiptPdf(kind, x, logo) {
+    var c = state.data.clients.find(function (y) { return y.id === x.clientId; }) || { name: '(cliente eliminado)' };
+    var biz = state.data.settings.business || {};
+    var doc = newPdf(logo), R = PDF_W - PDF_M;
+    pdfHead(doc, 'Comprobante de venta', ['Fecha: ' + dd(x.date), x.credit ? 'Venta a crédito' : 'Venta al contado']);
+    doc.text(PDF_M, doc.y, 'Cliente', { size: 8.5, color: '#55607C' });
+    pdfWrap(c.name, 330, 12, true).forEach(function (t) { doc.y += 15; doc.text(PDF_M, doc.y, t, { size: 12, bold: true }); });
+    [c.ci ? 'CI/RUC: ' + c.ci : '', c.phone ? 'Tel.: ' + c.phone : '', c.address || ''].filter(Boolean).forEach(function (t) {
+      pdfWrap(t, R - PDF_M, 9.5).forEach(function (l) { doc.y += 13; doc.text(PDF_M, doc.y, l, { size: 9.5, color: '#55607C' }); });
+    });
+    doc.y += 28;
+    var rows = (x.items || []).map(function (it, i) {
+      var p = productById(it.productId), qty = Number(it.qty) || 0, sub = [], sp = (p && p.spec) || {};
+      var mk = [sp.brand, sp.model].filter(Boolean).join(' ');
+      var ser = serialsNow(x, i), w = warrantyInfo(x.date, it.warrantyMonths);
+      if (mk) sub.push(mk);
+      if (ser.length) sub.push((ser.length > 1 ? 'Series: ' : 'Serie: ') + ser.join(', '));
+      if (returnedQty(x, i) < qty) sub.push(w ? 'Garantía: ' + it.warrantyMonths + (Number(it.warrantyMonths) === 1 ? ' mes' : ' meses') + ', hasta el ' + dd(w.until) : 'Sin garantía');
+      return [{ t: p ? p.name : '(producto eliminado)', sub: sub, bold: true }, String(qty), fmtG(it.unitPrice), fmtG(qty * it.unitPrice)];
+    });
+    var total = kind === 'sale' ? saleTotal(x) : Number(x.price) || 0;
+    if (kind === 'job') {
+      var labor = total - soldItemsTotal(x.items);
+      if (labor > 0) rows.push([{ t: 'Trabajo / mano de obra', sub: [x.desc || x.category || ''].filter(Boolean), bold: true }, '1', fmtG(labor), fmtG(labor)]);
+    } else if (x.installed) {
+      rows[0][0].sub.push('Con instalación');
+    }
+    pdfTable(doc, [{ t: 'Producto', x: PDF_M, w: 265 }, { t: 'Cant.', x: 305, w: 45, right: true }, { t: 'Precio', x: 350, w: 100, right: true }, { t: 'Total', x: 450, w: 105, right: true }], rows);
+    var back = (x.returns || []).filter(function (r) { return r.type === 'return'; }).reduce(function (a, r) { return a + (Number(r.amount) || 0); }, 0);
+    var bal = kind === 'sale' ? saleBalance(x) : jobBalance(x), paid = kind === 'sale' ? salePaid(x) : jobPaid(x);
+    var sum = [['Total', fmtG(total), true]];
+    if (back) sum.push(['Devoluciones', '- ' + fmtG(back)]);
+    sum.push(['Pagado', fmtG(paid)]);
+    sum.push(['Saldo', fmtG(bal), true]);
+    var due = (x.dueDates || []).filter(function (y) { return !y.done; }).map(function (y) { return y.date; }).sort();
+    if (bal > 0 && due.length) sum.push([due.length > 1 ? 'Próximos pagos' : 'Fecha de pago', due.map(dd).join(', ')]);
+    doc.y += 8;
+    sum.forEach(function (l) {
+      doc.need(18);
+      doc.text(350, doc.y, l[0], { size: l[2] ? 11 : 10, bold: l[2] });
+      doc.text(R - 4, doc.y, l[1], { size: l[2] ? 11 : 10, bold: l[2], align: 'right', color: l[0] === 'Saldo' && bal > 0 ? '#C2452D' : '#232A56' });
+      doc.y += 17;
+    });
+    if ((biz.terms || '').trim()) {
+      doc.need(50);
+      doc.y += 14;
+      doc.text(PDF_M, doc.y, 'Condiciones de garantía', { size: 10, bold: true });
+      pdfWrap(biz.terms, R - PDF_M, 9).forEach(function (l) { doc.need(12); doc.y += 12.5; doc.text(PDF_M, doc.y, l, { size: 9, color: '#55607C' }); });
+    }
+    return doc.blob(pdfFoot('No es factura. Comprobante interno de JGM SERVICIOS.'));
+  }
+  function shareReceipt(kind, id) {
+    var x = payDebtor(kind, id);
+    if (!x) return;
+    pdfLogo().then(function (logo) {
+      return shareFile(receiptPdf(kind, x, logo), 'comprobante-' + fileSlug(clientName(x.clientId)) + '-' + x.date + '.pdf', 'Comprobante de venta — JGM SERVICIOS');
+    }).then(function (ok) { if (ok) toast('Comprobante listo.'); }).catch(function () { toast('No se pudo armar el PDF.'); });
   }
 
   // ===== Ubicación (GPS / link de mapa) =====
@@ -2957,7 +3220,7 @@
         html += '<button type="button" class="btn-pay" data-job-pay="' + esc(j.id) + '">+ Registrar pago</button>' +
           '<button type="button" class="btn-ghost" data-job-post="' + esc(j.id) + '">' + (pendDues.length ? 'Posponer' : 'Fijar fecha') + '</button>';
       }
-      if ((j.items || []).length) html += '<button type="button" class="btn-ghost" data-ret="job:' + esc(j.id) + '">Cambio / devolución</button>';
+      if ((j.items || []).length) html += '<button type="button" class="btn-ghost" data-receipt="job:' + esc(j.id) + '">📄 Comprobante</button><button type="button" class="btn-ghost" data-ret="job:' + esc(j.id) + '">Cambio / devolución</button>';
       html += '<button type="button" class="btn-ghost" data-job-edit="' + esc(j.id) + '">Editar</button>' +
         '<button type="button" class="btn-ghost-danger" data-job-del="' + esc(j.id) + '">' + jDelLabel + '</button></div></div>';
     }
@@ -3020,6 +3283,7 @@
       html += '<button type="button" class="btn-pay" data-sale-pay="' + esc(s.id) + '">+ Registrar pago</button>' +
         '<button type="button" class="btn-ghost" data-sale-post="' + esc(s.id) + '">' + (pendDues.length ? 'Posponer' : 'Fijar fecha') + '</button>';
     }
+    html += '<button type="button" class="btn-ghost" data-receipt="sale:' + esc(s.id) + '">📄 Comprobante</button>';
     html += '<button type="button" class="btn-ghost" data-ret="sale:' + esc(s.id) + '">Cambio / devolución</button>';
     html += '<button type="button" class="btn-ghost" data-sale-edit="' + esc(s.id) + '">Editar</button>';
     html += '<button type="button" class="btn-ghost-danger" data-sale-del="' + esc(s.id) + '">' + delLbl + '</button></div>';
@@ -3198,6 +3462,9 @@
     });
     box.querySelectorAll('[data-ret]').forEach(function (el) {
       el.addEventListener('click', function (e) { e.stopPropagation(); var a = el.getAttribute('data-ret').split(':'); openReturnModal(a[0], a[1]); });
+    });
+    box.querySelectorAll('[data-receipt]').forEach(function (el) {
+      el.addEventListener('click', function (e) { e.stopPropagation(); var a = el.getAttribute('data-receipt').split(':'); shareReceipt(a[0], a[1]); });
     });
     box.querySelectorAll('[data-ret-del]').forEach(function (el) {
       el.addEventListener('click', function (e) {
@@ -4287,6 +4554,10 @@
       '<span class="reg-open-sub">Pedidos a China y compras locales</span></span>' +
       '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>';
 
+    if ((state.data.sales || []).concat(state.data.jobs || []).some(function (x) { return (x.items || []).length; })) {
+      html += '<button type="button" class="reg-open js-goto-salidas"><span class="reg-open-main"><span class="reg-open-title">Informe de salidas</span>' +
+        '<span class="reg-open-sub">Qué se vendió, a quién y cuánto dejó</span></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>';
+    }
     var nFail = pendingFailed().length;
     if (failedUnits().length) {
       html += '<button type="button" class="reg-open js-goto-fallados"><span class="reg-open-main"><span class="reg-open-title">Fallados' + (nFail ? ' · ' + nFail + (nFail === 1 ? ' pendiente' : ' pendientes') : '') + '</span>' +
@@ -4345,6 +4616,8 @@
     }
     var comprasBtn = box.querySelector('.js-goto-compras');
     if (comprasBtn) comprasBtn.addEventListener('click', function () { go('compras'); });
+    var salBtn = box.querySelector('.js-goto-salidas');
+    if (salBtn) salBtn.addEventListener('click', function () { go('salidas'); });
     var fallBtn = box.querySelector('.js-goto-fallados');
     if (fallBtn) fallBtn.addEventListener('click', function () { go('fallados'); });
     box.querySelector('.js-new-product').addEventListener('click', function () { openProductModal(null); });
@@ -4591,6 +4864,158 @@
         state.viewer = { kind: parts[0], id: parts[1], idx: Number(parts[2]) };
         render();
       });
+    });
+  }
+
+  // ===== Informe de salidas =====
+  var OUT_PERIODS = [['mes', 'Este mes'], ['mesp', 'Mes pasado'], ['anio', 'Este año'], ['todo', 'Todo']];
+  function outRange(k) {
+    var ym = todayIso().slice(0, 7);
+    return k === 'mes' ? ym : k === 'mesp' ? ymAdd(ym, -1) : k === 'anio' ? ym.slice(0, 4) : '';
+  }
+  // Junta productMovements() de todos los productos. Las devoluciones cuentan en su
+  // propia fecha, igual que en Finanzas: así el costo coincide con esa pantalla.
+  function salesReport(period, cat) {
+    var pre = outRange(period), inR = function (date) { return !pre || (date || '').indexOf(pre) === 0; };
+    var ids = {}, R = { units: 0, back: 0, revenue: 0, cost: 0, discount: 0, loss: 0, noCost: 0, est: false, rows: [], prods: [], clients: [] }, cl = {};
+    state.data.products.forEach(function (p) { ids[p.id] = p; });
+    [state.data.sales, state.data.jobs].forEach(function (l) { l.forEach(function (x) { (x.items || []).forEach(function (it) { if (!ids[it.productId]) ids[it.productId] = null; }); }); });
+    Object.keys(ids).forEach(function (id) {
+      var p = ids[id];
+      if (cat && ((p && p.category) || 'Otro') !== cat) return;
+      var mv = productMovements(id), P = { id: p ? id : '', name: p ? p.name : '(producto eliminado)', units: 0, revenue: 0, cost: 0 };
+      var add = function (cid, units, rev, cost) {
+        P.units += units; P.revenue += rev; P.cost += cost;
+        if (!cl[cid]) cl[cid] = { id: cid, name: clientName(cid), units: 0, revenue: 0, cost: 0 };
+        cl[cid].units += units; cl[cid].revenue += rev; cl[cid].cost += cost;
+      };
+      var used = false;
+      mv.sales.forEach(function (m) {
+        if (!inR(m.date)) return;
+        used = true;
+        add(m.clientId, m.qty, m.total, m.qty * m.cost);
+        R.units += m.qty; R.discount += m.discount;
+        if (!m.cost) R.noCost += m.qty;
+        if (m.est) R.est = true;
+        R.rows.push({ m: m, name: P.name });
+      });
+      mv.rets.forEach(function (r) {
+        if (!inR(r.date)) return;
+        used = true;
+        add(r.clientId, -1, -r.amount, -r.cost);
+        R.back++;
+      });
+      mv.losses.forEach(function (l) { if (inR(l.date)) R.loss += l.amount; });
+      if (used) R.prods.push(P);
+      R.revenue += P.revenue; R.cost += P.cost;
+    });
+    R.profit = R.revenue - R.cost;
+    R.margin = R.revenue > 0 ? Math.round(R.profit / R.revenue * 100) : 0;
+    R.clients = Object.keys(cl).map(function (k) { return cl[k]; });
+    var rank = function (a, b) { return b.units - a.units || b.revenue - a.revenue; };
+    R.prods.sort(rank);
+    R.clients.sort(function (a, b) { return b.revenue - a.revenue; });
+    R.rows.sort(function (a, b) { return a.m.date < b.m.date ? 1 : a.m.date > b.m.date ? -1 : 0; });
+    R.title = OUT_PERIODS.find(function (x) { return x[0] === period; })[1] + (cat ? ' · ' + cat : '');
+    if (period === 'mes' || period === 'mesp') R.title = monthName(pre) + ' ' + pre.slice(0, 4) + (cat ? ' · ' + cat : '');
+    if (period === 'anio') R.title = 'Año ' + pre + (cat ? ' · ' + cat : '');
+    if (period === 'todo') R.title = 'Todo el historial' + (cat ? ' · ' + cat : '');
+    return R;
+  }
+  var REPORT_NOTE = 'Ganancia de los productos, sin mano de obra, gastos, mermas ni fallados.';
+  function reportTotals(R) {
+    var t = [['Unidades vendidas', String(R.units)]];
+    if (R.back) t.push(['Devueltas', String(R.back)]);
+    t.push(['Vendido', fmtGS(R.revenue)], ['Costo', fmtGS(R.cost)], ['Ganancia' + (R.est ? ' estimada' : ''), fmtGS(R.profit) + ' · ' + R.margin + '%']);
+    if (R.discount) t.push(['Descuentos dados', fmtG(R.discount)]);
+    if (R.loss) t.push(['Pérdida por garantía y fallados', fmtGS(R.loss)]);
+    return t;
+  }
+  function reportText(R) {
+    var L = ['*JGM SERVICIOS — Salidas*', R.title, ''];
+    reportTotals(R).forEach(function (x) { L.push(x[0] + ': ' + x[1]); });
+    if (R.prods.length) { L.push('', '*Productos*'); R.prods.forEach(function (p) { L.push('• ' + p.name + ': ' + unidades(p.units) + ' · ' + fmtGS(p.revenue)); }); }
+    if (R.clients.length) { L.push('', '*Clientes*'); R.clients.slice(0, 15).forEach(function (c) { L.push('• ' + c.name + ': ' + unidades(c.units) + ' · ' + fmtGS(c.revenue)); }); }
+    if (R.clients.length > 15) L.push('…y ' + (R.clients.length - 15) + ' más');
+    return L.concat('', REPORT_NOTE).join('\n');
+  }
+  function reportPdf(R, logo) {
+    var doc = newPdf(logo), X = PDF_M;
+    pdfHead(doc, 'Informe de salidas', [R.title, 'Hecho el ' + dd(todayIso())]);
+    reportTotals(R).forEach(function (t) {
+      doc.text(X, doc.y, t[0], { size: 10.5 });
+      doc.text(330, doc.y, t[1], { size: 10.5, bold: true, align: 'right' });
+      doc.y += 16;
+    });
+    doc.text(X, doc.y + 2, REPORT_NOTE, { size: 8.5, color: '#55607C' });
+    doc.y += 30;
+    var block = function (title, cols, rows) {
+      if (!rows.length) return;
+      doc.need(80);
+      doc.text(X, doc.y, title, { size: 12, bold: true });
+      doc.y += 20;
+      pdfTable(doc, cols, rows);
+      doc.y += 16;
+    };
+    var cols = function (t) { return [{ t: t, x: X, w: 215 }, { t: 'Unid.', x: 255, w: 40, right: true }, { t: 'Vendido', x: 295, w: 90, right: true }, { t: 'Costo', x: 385, w: 85, right: true }, { t: 'Ganancia', x: 470, w: 85, right: true }]; };
+    var row = function (p) { return [p.name, String(p.units), fmtGS(p.revenue), fmtGS(p.cost), fmtGS(p.revenue - p.cost)]; };
+    block('Por producto', cols('Producto'), R.prods.map(row));
+    block('Por cliente', cols('Cliente'), R.clients.map(row));
+    block('Salidas', [{ t: 'Fecha', x: X, w: 62 }, { t: 'Cliente y producto', x: 102, w: 198 }, { t: 'Cant.', x: 300, w: 35, right: true }, { t: 'Precio', x: 335, w: 75, right: true }, { t: 'Costo', x: 410, w: 72, right: true }, { t: 'Ganancia', x: 482, w: 73, right: true }],
+      R.rows.map(function (x) {
+        var m = x.m;
+        return [dd(m.date), { t: clientName(m.clientId), bold: true, sub: [x.name + (m.serials.length ? ' · serie ' + m.serials.join(', ') : ''), [m.installed ? 'Instalado' : '', m.resale ? 'Revendedor' : '', m.below ? 'Debajo del mínimo' : '', m.back ? 'Devolvió ' + m.back : ''].filter(Boolean).join(' · ')].filter(Boolean) },
+          String(m.qty), fmtG(m.price), fmtG(m.cost), fmtGS(m.qty * (m.price - m.cost))];
+      }));
+    return doc.blob(pdfFoot('Informe interno de JGM SERVICIOS. Tiene costos y ganancia: no compartir con clientes.'));
+  }
+  function renderSalidas() {
+    var box = document.getElementById('salidas-content');
+    var per = state.outPeriod || 'mes', cat = state.outCat || '';
+    var cats = [];
+    state.data.products.forEach(function (p) { var c = p.category || 'Otro'; if (cats.indexOf(c) === -1) cats.push(c); });
+    if (cat && cats.indexOf(cat) === -1) cat = state.outCat = '';
+    var R = salesReport(per, cat);
+    var chip = function (attr, v, label, on) { return '<button type="button" class="cat-chip' + (on ? ' active' : '') + '" ' + attr + '="' + esc(v) + '">' + esc(label) + '</button>'; };
+    var html = '<div class="detail-header"><button type="button" class="btn-white js-back">‹ Volver</button><div class="spacer"></div></div>' +
+      '<div class="chip-row">' + OUT_PERIODS.map(function (x) { return chip('data-op', x[0], x[1], per === x[0]); }).join('') + '</div>';
+    if (cats.length > 1) html += '<div class="chip-row">' + chip('data-oc', '', 'Todas las categorías', !cat) + cats.sort().map(function (c) { return chip('data-oc', c, c, cat === c); }).join('') + '</div>';
+    if (!R.rows.length && !R.back && !R.loss) {
+      html += '<div class="dashed-card">No hubo salidas en este período.</div>';
+    } else {
+      html += '<div class="panel"><div class="panel-label">' + esc(R.title) + '</div>' + kvHtml(reportTotals(R).map(function (x) {
+        return x[0].indexOf('Ganancia') === 0 ? [x[0], x[1], R.profit < 0 ? 'red' : 'green'] : x[0] === 'Vendido' ? [x[0], x[1], 'blue'] : x;
+      })) + (R.noCost ? '<div class="diff-note in">⚠ ' + esc(unidades(R.noCost)) + ' sin costo cargado: la ganancia real es menor.</div>' : '') +
+        '<div class="kv-foot">' + esc(REPORT_NOTE) + '</div></div>';
+      html += '<div class="share-row"><button type="button" class="btn-white js-out-pdf">📄 PDF</button><button type="button" class="btn-white js-out-text">Texto por WhatsApp</button></div>';
+      var rankHtml = function (label, list, attr) {
+        return '<div class="panel"><div class="panel-label">' + label + '</div><div class="regd-list">' + list.slice(0, 10).map(function (x, i) {
+          return '<button type="button" class="regd-row tap mv-row"' + (x.id && (attr !== 'data-ocli' || state.data.clients.some(function (c) { return c.id === x.id; })) ? ' ' + attr + '="' + esc(x.id) + '"' : ' disabled') + '><span class="rank-n">' + (i + 1) + '</span><span class="regd-main"><span class="regd-name">' + esc(x.name) + '</span>' +
+            '<span class="regd-sub">' + esc(unidades(x.units) + ' · ganancia ' + fmtGS(x.revenue - x.cost)) + '</span></span><span class="regd-amt mono blue">' + esc(fmtGS(x.revenue)) + '</span></button>';
+        }).join('') + '</div>' + (list.length > 10 ? '<div class="kv-foot">Están los 10 primeros. El PDF trae todos.</div>' : '') + '</div>';
+      };
+      html += rankHtml('Productos que más salieron', R.prods, 'data-oprod') + rankHtml('Clientes que más compraron', R.clients, 'data-ocli');
+      var max = state.outAll ? R.rows.length : 30;
+      if (R.rows.length) {
+        html += '<div class="panel"><div class="panel-label">Salidas · ' + R.rows.length + '</div><div class="regd-list">' + R.rows.slice(0, max).map(function (x) {
+          var m = x.m;
+          return '<button type="button" class="regd-row tap mv-row"' + (state.data.clients.some(function (c) { return c.id === m.clientId; }) ? ' data-ocli="' + esc(m.clientId) + '"' : ' disabled') + '><span class="regd-main"><span class="regd-name">' + esc(clientName(m.clientId)) + '</span>' +
+            '<span class="regd-sub">' + esc(dd(m.date) + ' · ' + (m.qty > 1 ? m.qty + ' × ' : '') + x.name) + '</span></span><span class="regd-amt mono blue">' + esc(fmtG(m.total)) + '</span></button>';
+        }).join('') + '</div>' + (R.rows.length > max ? '<button type="button" class="btn-white arch-toggle js-out-all">Ver todas · ' + R.rows.length + '</button>' : '') + '</div>';
+      }
+    }
+    box.innerHTML = html;
+    var on = function (sel, fn) { box.querySelectorAll(sel).forEach(function (el) { el.addEventListener('click', function () { fn(el); }); }); };
+    on('.js-back', function () { go('stock'); });
+    on('[data-op]', function (el) { state.outPeriod = el.getAttribute('data-op'); state.outAll = false; render(); });
+    on('[data-oc]', function (el) { state.outCat = el.getAttribute('data-oc'); state.outAll = false; render(); });
+    on('.js-out-all', function () { state.outAll = true; render(); });
+    on('[data-oprod]', function (el) { goProduct(el.getAttribute('data-oprod'), 'salidas', { view: 'salidas' }); });
+    on('[data-ocli]', function (el) { goClient(el.getAttribute('data-ocli'), { view: 'salidas' }); });
+    on('.js-out-text', function () { shareText('Informe de salidas', reportText(R)); });
+    on('.js-out-pdf', function () {
+      pdfLogo().then(function (logo) { return shareFile(reportPdf(R, logo), 'informe-salidas-' + fileSlug(R.title) + '.pdf', 'Informe de salidas — JGM SERVICIOS'); })
+        .then(function (ok) { if (ok) toast('Informe listo.'); }).catch(function () { toast('No se pudo armar el PDF.'); });
     });
   }
 
@@ -4878,18 +5303,7 @@
       var blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
       var okMsg = 'Copia lista' + (n ? ' (incluye ' + n + (n === 1 ? ' foto)' : ' fotos)') : '') + '. Guardala en tu Drive o correo.';
       var done = function () { markBackup(); ajustesMsg = okMsg; render(); };
-      var file;
-      try { file = new File([blob], name, { type: 'application/json' }); } catch (e) { file = null; }
-      if (file && navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
-        navigator.share({ files: [file], title: 'Copia de seguridad — JGM SERVICIOS', text: 'Copia de tus clientes y cobros. Guardala en Drive o correo.' })
-          .then(done)
-          .catch(function (err) {
-            if (err && err.name === 'AbortError') return; // el usuario canceló
-            downloadBlob(blob, name); done();
-          });
-      } else {
-        downloadBlob(blob, name); done();
-      }
+      return shareFile(blob, name, 'Copia de seguridad — JGM SERVICIOS').then(function (ok) { if (ok) done(); });
     }).catch(function () { ajustesMsg = 'No se pudo preparar la copia.'; render(); });
   }
 
@@ -5022,6 +5436,16 @@
     html += '</div><div class="cat-add"><input id="set-ecat-new" type="text" autocomplete="off" placeholder="Nueva categoría de gasto…">' +
       '<button type="button" class="set-btn-outline js-ecat-add">Agregar</button></div></div>';
 
+    // Datos del negocio (salen en los comprobantes)
+    var biz = S.business || {};
+    html += '<div class="set-card"><div class="set-title">Datos del negocio</div>' +
+      '<div class="set-desc tight">Salen en los comprobantes y en el informe en PDF.</div><div class="form-stack">' +
+      BIZ_FIELDS.map(function (f) {
+        return '<label class="biz-f"><span class="field-label">' + esc(f[1]) + '</span>' + (f[0] === 'terms'
+          ? '<textarea class="ta-sm" maxlength="600" data-biz="terms" placeholder="' + esc(f[2]) + '">' + esc(biz.terms || '') + '</textarea>'
+          : '<input type="text" autocomplete="off" maxlength="80" data-biz="' + f[0] + '" placeholder="' + esc(f[2]) + '" value="' + esc(biz[f[0]] || '') + '">') + '</label>';
+      }).join('') + '</div></div>';
+
     // Respaldo
     var dsb = daysSinceBackup();
     var lastTxt = dsb === null ? 'Todavía no guardaste ninguna copia.'
@@ -5072,7 +5496,7 @@
 
     // Pie con logo + versión
     html += '<div class="ajustes-footer"><img src="assets/jgm-logo.png" alt="JGM SERVICIOS">' +
-      '<span>Gestor de clientes, cobros y stock · v0.2.5</span></div>';
+      '<span>Gestor de clientes, cobros y stock · v0.2.6</span></div>';
 
     box.innerHTML = html;
 
@@ -5082,6 +5506,16 @@
     box.querySelector('#set-remind').addEventListener('change', function (e) {
       var v = Math.max(0, Math.min(60, Number(e.target.value) || 0));
       mutate(function (d) { d.settings.remindDays = v; });
+    });
+    box.querySelectorAll('[data-biz]').forEach(function (el) {
+      el.addEventListener('change', function () {
+        var k = el.getAttribute('data-biz'), v = el.value.trim();
+        // sin volver a dibujar: si no, se pierde el campo que se está tocando
+        var copy = JSON.parse(JSON.stringify(state.data));
+        copy.settings.business = Object.assign({}, copy.settings.business);
+        copy.settings.business[k] = v;
+        if (persist(copy)) { state.data = copy; toast('Guardado.'); } else toast(FULL_MSG, 7000);
+      });
     });
     box.querySelectorAll('[data-cat-rm]').forEach(function (el) {
       el.addEventListener('click', function () {
@@ -5164,7 +5598,7 @@
     // nav activa: cada subpantalla resalta su pestaña madre
     var navView = view === 'cliente' ? 'clientes'
       : (view === 'regmes' || view === 'gastos' || view === 'personal') ? 'registro'
-      : (view === 'producto' || view === 'compras' || view === 'fallados') ? 'stock'
+      : (view === 'producto' || view === 'compras' || view === 'fallados' || view === 'salidas') ? 'stock'
       : view;
     document.querySelectorAll('[data-nav]').forEach(function (el) {
       if (el.classList.contains('nav-item') || el.classList.contains('tab-item')) {
@@ -5209,6 +5643,7 @@
     if (view === 'producto') renderProducto();
     if (view === 'compras') renderCompras();
     if (view === 'fallados') renderFallados();
+    if (view === 'salidas') renderSalidas();
     if (view === 'ajustes') renderAjustes();
 
     // visor de fotos (overlay, independiente de la pantalla)
@@ -5828,7 +6263,7 @@
       return;
     }
     // ficha de producto / compras -> stock
-    if (['producto', 'compras', 'fallados'].indexOf(state.view) !== -1) {
+    if (['producto', 'compras', 'fallados', 'salidas'].indexOf(state.view) !== -1) {
       state.view = state.view === 'producto' && state.prodFrom ? state.prodFrom.view : 'stock';
       state.prodFrom = null;
       curViewDepth = viewDepthOf(state.view);

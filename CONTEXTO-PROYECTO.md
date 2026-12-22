@@ -641,7 +641,7 @@ aprobación antes de seguir.**
       detalle y edición de compra.
 - [x] **5. Garantías y devoluciones** (v0.2.5): cambio, devolución, Fallados, «Productos
       comprados» en la ficha del cliente.
-- [ ] **6. Informe de salidas** y comprobante de venta en PDF.
+- [x] **6. Informe de salidas** (v0.2.6) y comprobante de venta en PDF.
 - [ ] **7. Ayudante**: copia en su celular y unión por archivo.
 
 ### Decisiones del dueño (no volver a preguntar)
@@ -758,3 +758,17 @@ aprobación antes de seguir.**
 - «Productos comprados» en la ficha del cliente (`boughtHtml`), sin costos.
 - Navegación: `state.clientFrom` y `state.prodFrom` = `{ view }` de donde se vino.
 - Cache del service worker → `jgm-gestor-v13`.
+
+### Etapa 6 — informe de salidas y PDF
+
+- Pantalla `salidas` (desde Stock). `salesReport(período, categoría)` junta
+  `productMovements()` de todos los productos; las devoluciones cuentan en su
+  fecha, así el costo coincide con Finanzas y con las fichas.
+- **PDF con generador propio** (`newPdf`, `pdfTable`, `pdfHead`): A4, Helvetica
+  estándar. Esas fuentes no traen «₲»: `pdfClean()` lo cambia por «Gs.».
+- **Comprobante de venta** (`receiptPdf`) desde cada venta, y desde cada trabajo
+  con productos. Nunca muestra costos ni ganancia y dice «No es factura». Los
+  datos del negocio se cargan en Ajustes (`settings.business`: `phone, owner, ruc,
+  terms`).
+- `shareFile()` y `shareText()` son las únicas funciones para compartir.
+- Cache del service worker → `jgm-gestor-v14`.

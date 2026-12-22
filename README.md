@@ -53,6 +53,7 @@ También funciona abriendo `index.html` directamente en el navegador.
   - [x] **Etapa 3 — Ventas y precios (v0.2.3):** precio público o revendedor en cada venta, descuento y marca «debajo del mínimo», editar una venta, marca «con instalación», número de serie opcional y garantía fija por producto.
   - [x] **Etapa 4 — Stock y compras (v0.2.4):** buscador (también por número de serie) y filtros, stock inicial con costo real o estimado, conteo físico, detalle de cada compra y edición de compras.
   - [x] **Etapa 5 — Garantías y devoluciones (v0.2.5):** cambio por garantía, devolución (baja la deuda o sale de caja), lista de Fallados para reparar o descartar, y «Productos comprados» en la ficha del cliente.
+  - [x] **Etapa 6 — Informe de salidas y PDF (v0.2.6):** totales, ranking y lista por período y categoría, en PDF o en texto para WhatsApp; comprobante de venta en PDF con logo, datos del negocio y condiciones de garantía.
 
 ## Seguridad
 
