@@ -52,6 +52,7 @@ También funciona abriendo `index.html` directamente en el navegador.
   - [x] **Etapa 2 — Ficha del producto (v0.2.2):** pestañas Resumen (unidades, vendido, costo, ganancia, precios, garantías y ficha técnica), Salidas (a quién se vendió, cuándo, precio, costo y ganancia) y Movimientos (entradas y salidas con saldo).
   - [x] **Etapa 3 — Ventas y precios (v0.2.3):** precio público o revendedor en cada venta, descuento y marca «debajo del mínimo», editar una venta, marca «con instalación», número de serie opcional y garantía fija por producto.
   - [x] **Etapa 4 — Stock y compras (v0.2.4):** buscador (también por número de serie) y filtros, stock inicial con costo real o estimado, conteo físico, detalle de cada compra y edición de compras.
+  - [x] **Etapa 5 — Garantías y devoluciones (v0.2.5):** cambio por garantía, devolución (baja la deuda o sale de caja), lista de Fallados para reparar o descartar, y «Productos comprados» en la ficha del cliente.
 
 ## Seguridad
 

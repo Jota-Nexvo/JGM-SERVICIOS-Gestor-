@@ -137,6 +137,10 @@
         <div id="producto-content" class="stack"></div>
       </section>
 
+      <section class="screen" id="screen-fallados">
+        <div id="fallados-content" class="stack"></div>
+      </section>
+
       <section class="screen" id="screen-compras">
         <div id="compras-content" class="stack-lg"></div>
       </section>
@@ -665,6 +669,62 @@
   </div>
 
   <!-- ===== Modal ajuste de stock (merma) ===== -->
+  <div class="modal-overlay" id="modal-return" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rtf-title">
+      <div class="modal-body">
+        <div class="modal-title" id="rtf-title">Cambio o devolución</div>
+        <div class="modal-sub" id="rtf-sub"></div>
+        <div class="form-stack">
+          <div class="segmented">
+            <div id="rtf-m-exchange">Cambio por garantía</div>
+            <div id="rtf-m-return">Devolución</div>
+          </div>
+          <div>
+            <div class="field-label">Producto</div>
+            <select id="rtf-item"></select>
+          </div>
+          <div id="rtf-serial-wrap" hidden>
+            <div class="field-label">Serie de la unidad que vuelve</div>
+            <select id="rtf-serial"></select>
+          </div>
+          <div class="form-stack" id="rtf-return-wrap" hidden>
+            <div>
+              <div class="field-label">Valor que se devuelve (₲)</div>
+              <input id="rtf-amount" inputmode="numeric" autocomplete="off" class="mono-input" placeholder="0">
+            </div>
+            <div>
+              <div class="field-label">La unidad va a</div>
+              <div class="segmented">
+                <div id="rtf-to-stock">Stock (está bien)</div>
+                <div id="rtf-to-failed">Fallados</div>
+              </div>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
+              <div class="field-label">Fecha</div>
+              <input type="date" id="rtf-date">
+            </div>
+            <div id="rtf-new-wrap">
+              <div class="field-label">Serie nueva (opcional)</div>
+              <input id="rtf-new" type="text" autocomplete="off" maxlength="60">
+            </div>
+          </div>
+          <div>
+            <div class="field-label">Motivo (opcional)</div>
+            <input id="rtf-reason" type="text" autocomplete="off" placeholder="Ej.: no arranca">
+          </div>
+          <div class="arch-note" id="rtf-info"></div>
+          <div class="form-err" id="rtf-err" hidden></div>
+          <div class="modal-actions">
+            <button type="button" class="btn-cancel" id="rtf-cancel">Cancelar</button>
+            <button type="button" class="btn-save" id="rtf-save">Guardar cambio</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="modal-adjust" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ajf-title">
       <div class="modal-body">

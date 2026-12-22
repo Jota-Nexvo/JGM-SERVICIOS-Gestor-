@@ -639,7 +639,7 @@ aprobación antes de seguir.**
       producto.
 - [x] **4. Stock y compras** (v0.2.4): buscador y filtros, stock inicial, conteo físico,
       detalle y edición de compra.
-- [ ] **5. Garantías y devoluciones**: cambio, devolución, Fallados, «Productos
+- [x] **5. Garantías y devoluciones** (v0.2.5): cambio, devolución, Fallados, «Productos
       comprados» en la ficha del cliente.
 - [ ] **6. Informe de salidas** y comprobante de venta en PDF.
 - [ ] **7. Ayudante**: copia en su celular y unión por archivo.
@@ -737,3 +737,24 @@ aprobación antes de seguir.**
 - Lista de Stock: `state.stockQ` (también busca por número de serie) y
   `state.stockFilter`.
 - Cache del service worker → `jgm-gestor-v12`.
+
+### Etapa 5 — cambios, devoluciones y fallados
+
+- Todo vive dentro de la venta o el trabajo, en `returns[]` (una unidad por
+  registro): `{ id, type: 'exchange'|'return', date, item, productId, reason,
+  serial, serialNew, cost, est }` y, en devoluciones, `amount, credit, refund,
+  unitCost, to: 'stock'|'failed'`. `fix: { status: 'repaired'|'discarded', date }`
+  cuando se resuelve el fallado.
+- **Cambio**: sale otra unidad; su costo es «Pérdida por garantía»; la garantía no
+  se renueva. **Devolución**: `credit` baja la deuda y `refund` sale de caja; en
+  Finanzas resta de lo facturado y del costo **en la fecha de la devolución**.
+- **Fallados** (`fallados`, desde Stock): Reparado vuelve al stock y revierte la
+  pérdida; Descartar lo cierra; los dos se pueden deshacer.
+- Los saldos restan `docCredits(x)`. `monthlyStats()` suma `fallas` y `devol`
+  (`salio` incluye `devol`).
+- Con devoluciones cargadas no se pueden cambiar productos, precios ni forma de
+  pago (`itemsLocked`); primero se borra el registro. Borrar la venta deshace todo
+  (`undoDocStock`).
+- «Productos comprados» en la ficha del cliente (`boughtHtml`), sin costos.
+- Navegación: `state.clientFrom` y `state.prodFrom` = `{ view }` de donde se vino.
+- Cache del service worker → `jgm-gestor-v13`.
