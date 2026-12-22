@@ -580,7 +580,7 @@
       <div class="modal-body">
         <div class="modal-title" id="buf-title">Nueva compra</div>
         <div class="form-stack">
-          <div>
+          <div id="buf-type-wrap">
             <div class="field-label">Tipo de compra</div>
             <div class="segmented">
               <div id="buf-import">Importación</div>
@@ -605,6 +605,17 @@
               <input id="buf-paid" inputmode="numeric" autocomplete="off" class="mono-input" placeholder="0">
             </div>
           </div>
+          <div class="grid-2" id="buf-recv-wrap" hidden>
+            <div>
+              <div class="field-label">Fecha de llegada</div>
+              <input type="date" id="buf-rdate">
+            </div>
+            <div>
+              <div class="field-label">Costo total final (₲) *</div>
+              <input id="buf-total" inputmode="numeric" autocomplete="off" class="mono-input" placeholder="0">
+            </div>
+          </div>
+          <div class="set-hint" id="buf-edit-hint" hidden>Al guardar se corrigen el stock y el costo promedio. Lo que ya vendiste conserva el costo que tenía.</div>
           <div>
             <div class="field-label">Nota (opcional)</div>
             <input id="buf-note" type="text" autocomplete="off" placeholder="Ej.: pedido a proveedor de Guangzhou">
@@ -660,21 +671,39 @@
         <div class="modal-title" id="ajf-title">Ajustar stock</div>
         <div class="modal-sub" id="ajf-sub"></div>
         <div class="form-stack">
+          <div class="segmented seg-3">
+            <div id="ajf-m-loss">Rotura</div>
+            <div id="ajf-m-initial">Stock inicial</div>
+            <div id="ajf-m-count">Conteo</div>
+          </div>
           <div class="grid-2">
             <div>
-              <div class="field-label">Unidades a descontar *</div>
-              <input type="number" id="ajf-qty" min="1" max="999" value="1">
+              <div class="field-label" id="ajf-qty-label">Unidades a descontar *</div>
+              <input type="number" id="ajf-qty" min="0" max="9999" inputmode="numeric" value="1">
             </div>
             <div>
               <div class="field-label">Fecha</div>
               <input type="date" id="ajf-date">
             </div>
           </div>
+          <div class="grid-2" id="ajf-cost-wrap" hidden>
+            <div>
+              <div class="field-label">Costo c/u (₲) *</div>
+              <input id="ajf-cost" inputmode="numeric" autocomplete="off" class="mono-input" placeholder="0">
+            </div>
+            <div>
+              <div class="field-label">Ese costo es</div>
+              <div class="segmented">
+                <div id="ajf-real">Real</div>
+                <div id="ajf-est">Estimado</div>
+              </div>
+            </div>
+          </div>
           <div>
-            <div class="field-label">Motivo *</div>
+            <div class="field-label" id="ajf-reason-label">Motivo *</div>
             <input id="ajf-reason" type="text" autocomplete="off" placeholder="Ej.: llegó roto de fábrica">
           </div>
-          <div class="set-hint">La pérdida queda registrada como <b>merma</b> y se resta en el estado de resultados — así el stock de la app siempre coincide con el real.</div>
+          <div class="set-hint" id="ajf-hint"></div>
           <div class="form-err" id="ajf-err" hidden></div>
           <div class="modal-actions">
             <button type="button" class="btn-cancel" id="ajf-cancel">Cancelar</button>

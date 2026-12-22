@@ -637,7 +637,7 @@ aprobación antes de seguir.**
 - [x] **3. Ventas y precios** (v0.2.3): precio revendedor, «con instalación», editar
       venta, descuento sobre lista (`listPrice`), serie opcional, garantía por
       producto.
-- [ ] **4. Stock y compras**: buscador y filtros, stock inicial, conteo físico,
+- [x] **4. Stock y compras** (v0.2.4): buscador y filtros, stock inicial, conteo físico,
       detalle y edición de compra.
 - [ ] **5. Garantías y devoluciones**: cambio, devolución, Fallados, «Productos
       comprados» en la ficha del cliente.
@@ -719,3 +719,21 @@ aprobación antes de seguir.**
   congelados, mueve solo la diferencia de stock y permite cambiar el cliente. Si
   el total queda por debajo de lo pagado, hay que tocar Guardar dos veces.
 - Cache del service worker → `jgm-gestor-v11`.
+
+### Etapa 4 — stock y compras
+
+- `moveStock(p, delta, costo, estimado)` es el único lugar que mueve unidades con
+  promedio ponderado. **El stock puede quedar negativo** («falta N», en rojo): ya
+  no se recorta a 0, así los movimientos siempre cuadran.
+- `products[].adjusts[]` suma `type`: sin tipo = rotura o pérdida; `'initial'` =
+  stock inicial (`est: true` si el costo es estimado; no toca caja ni resultado);
+  `'count'` = conteo (`up: true` si sobraba, y ahí compensa la merma). Usar
+  siempre `adjustDelta(a)`. Un ajuste se puede borrar desde Movimientos.
+- `products[].costEst` = el costo promedio incluye uno estimado. Se congela en
+  `items[].costEst` al vender y se limpia cuando entra mercadería con stock 0.
+- **Editar o borrar una compra recibida**: `replacePurchase()` corrige el stock
+  por la diferencia y `recalcCost()` rehace el promedio desde el historial. Lo
+  vendido conserva su costo. Si faltarían unidades, avisa.
+- Lista de Stock: `state.stockQ` (también busca por número de serie) y
+  `state.stockFilter`.
+- Cache del service worker → `jgm-gestor-v12`.

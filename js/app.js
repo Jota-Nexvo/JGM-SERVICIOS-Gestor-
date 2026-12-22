@@ -634,6 +634,7 @@
     it.productId = pid;
     it.serials = '';
     delete it.unitCost;
+    delete it.costEst;
     it.unitPrice = it.listPrice = listPriceOf(p, type);
     it.minPrice = p ? Number(p.minPrice) || 0 : 0;
     it.warrantyMonths = p ? Number(p.warranty) || 0 : 0;
@@ -644,7 +645,7 @@
   // sin perder el costo ni los precios que tenía congelados.
   function editSoldItem(it) {
     var row = {
-      productId: it.productId, qty: it.qty, unitPrice: it.unitPrice, unitCost: it.unitCost,
+      productId: it.productId, qty: it.qty, unitPrice: it.unitPrice, unitCost: it.unitCost, costEst: it.costEst,
       listPrice: it.listPrice, minPrice: it.minPrice,
       warrantyMonths: it.warrantyMonths || 0, serials: (it.serials || []).join(', ')
     };
@@ -790,7 +791,7 @@
     Object.keys(wanted).forEach(function (pid) {
       if (bad) return;
       var p = productById(pid);
-      var avail = (p ? (Number(p.stock) || 0) : 0) + ((extraStock && extraStock[pid]) || 0);
+      var avail = Math.max(0, (p ? (Number(p.stock) || 0) : 0) + ((extraStock && extraStock[pid]) || 0));
       if (!p) { bad = 'Uno de los productos ya no existe en el catálogo.'; return; }
       if (wanted[pid] > avail) bad = 'No hay stock suficiente de ' + p.name + ' (disponible: ' + avail + ').';
     });
@@ -808,6 +809,7 @@
         };
         // opcionales: en ventas anteriores a la v0.2.3 no existen
         if (Number(it.listPrice)) out.listPrice = Number(it.listPrice);
+        if (it.unitCost != null ? it.costEst : p && p.costEst) out.costEst = true;
         if (Number(it.minPrice)) out.minPrice = Number(it.minPrice);
         var ser = parseSerials(it.serials);
         if (ser.length) out.serials = ser;
@@ -815,22 +817,33 @@
       })
     };
   }
+  // Mueve unidades de un producto a su costo, con promedio ponderado. El stock
+  // puede quedar en negativo: son unidades que faltan (se ve en rojo «falta N»).
+  // est: el costo de esas unidades es estimado (ver p.costEst).
+  function moveStock(p, delta, unit, est) {
+    if (!p || !delta) return;
+    var old = Number(p.stock) || 0, cost = Number(p.cost) || 0, now = old + delta;
+    if (unit == null) unit = cost;
+    if (delta > 0) {
+      if (old <= 0) {
+        p.cost = unit;
+        if (est) p.costEst = true; else delete p.costEst;
+      } else {
+        if (unit !== cost) p.cost = (old * cost + delta * unit) / now;
+        if (est) p.costEst = true;
+      }
+      delete p.archived; // volvió a tener unidades: vuelve a la lista
+    } else if (now > 0 && unit !== cost) {
+      p.cost = Math.max(0, (old * cost + delta * unit) / now);
+    } // sin unidades queda el último costo como referencia
+    p.stock = now;
+  }
   // Aplica al stock los movimientos de items vendidos (sign: -1 vende, +1 devuelve).
   // Entran y salen a su costo congelado, así el promedio ponderado no se desvía.
   function applySoldItems(d, items, sign) {
     (items || []).forEach(function (it) {
       var p = (d.products || []).find(function (x) { return x.id === it.productId; });
-      var qty = Number(it.qty) || 0;
-      if (!p || qty <= 0) return;
-      var oldStock = Number(p.stock) || 0, oldCost = Number(p.cost) || 0;
-      var unit = it.unitCost != null ? Number(it.unitCost) || 0 : oldCost;
-      var newStock = Math.max(0, oldStock + sign * qty);
-      // sin unidades queda el último costo como referencia
-      if (newStock > 0 && unit !== oldCost) {
-        p.cost = Math.max(0, (oldStock * oldCost + (newStock - oldStock) * unit) / newStock);
-      }
-      p.stock = newStock;
-      if (sign > 0) delete p.archived; // volvió a tener unidades: vuelve a la lista
+      moveStock(p, sign * (Number(it.qty) || 0), it.unitCost != null ? Number(it.unitCost) || 0 : null, it.costEst);
     });
   }
   // Edición: aplica solo la diferencia entre lo que había y lo que queda
@@ -839,7 +852,7 @@
     var add = function (list, sign) {
       (list || []).forEach(function (it) {
         var k = it.productId + '|' + it.unitCost;
-        if (!net[k]) net[k] = { productId: it.productId, unitCost: it.unitCost, n: 0 };
+        if (!net[k]) net[k] = { productId: it.productId, unitCost: it.unitCost, costEst: it.costEst, n: 0 };
         net[k].n += sign * (Number(it.qty) || 0);
       });
     };
@@ -848,7 +861,7 @@
     var all = Object.keys(net).map(function (k) { return net[k]; });
     var pick = function (sign) {
       return all.filter(function (x) { return x.n * sign > 0; })
-        .map(function (x) { return { productId: x.productId, unitCost: x.unitCost, qty: Math.abs(x.n) }; });
+        .map(function (x) { return { productId: x.productId, unitCost: x.unitCost, costEst: x.costEst, qty: Math.abs(x.n) }; });
     };
     applySoldItems(d, pick(1), +1);
     applySoldItems(d, pick(-1), -1);
@@ -1589,7 +1602,7 @@
   function archiveProduct(id) {
     var p = productById(id);
     if (!p) return;
-    if ((Number(p.stock) || 0) > 0) { toast('Todavía tiene stock. Se archiva recién cuando queda en 0.', 4000); render(); return; }
+    if (Number(p.stock) || 0) { toast('El stock no está en 0. Se archiva recién cuando queda en 0.', 4000); render(); return; }
     var pending = pendingPurchases().some(function (b) {
       return (b.items || []).some(function (it) { return it.productId === id; });
     });
@@ -1606,16 +1619,23 @@
   // Única fuente de entradas y salidas de un producto (ficha e informes).
   // moves: del más viejo al más nuevo, con saldo. El saldo se calcula desde el
   // stock actual hacia atrás; lo que no cuadra queda en `diff` (sin registro).
-  function productMovements(id) {
-    var p = productById(id);
+  // Unidades que suma (+) o resta (−) un ajuste. type: sin tipo = rotura o pérdida;
+  // 'initial' = stock inicial; 'count' = conteo físico (con `up` si sobraba).
+  function adjustDelta(a) {
+    var q = Number(a.qty) || 0;
+    return a.type === 'initial' || (a.type === 'count' && a.up) ? q : -q;
+  }
+  function productMovements(id, data) {
+    var D = data || state.data;
+    var p = (D.products || []).find(function (x) { return x.id === id; });
     var moves = [], transit = 0, lastBuy = null;
-    (state.data.purchases || []).forEach(function (b) {
+    (D.purchases || []).forEach(function (b) {
       (b.items || []).forEach(function (it) {
         if (it.productId !== id) return;
         var qty = Number(it.qty) || 0;
         if (b.status !== 'received') { transit += qty; return; }
         var date = b.receivedDate || b.paidDate || '';
-        moves.push({ kind: 'buy', date: date, order: 0, delta: qty, qty: qty, cost: Number(it.unitCost) || 0, type: b.type, note: b.note || '' });
+        moves.push({ kind: 'buy', date: date, order: 0, delta: qty, qty: qty, cost: Number(it.unitCost) || 0, priced: true, type: b.type, note: b.note || '' });
         if (!lastBuy || date >= lastBuy.date) lastBuy = { date: date, cost: Number(it.unitCost) || 0, qty: qty };
       });
     });
@@ -1626,7 +1646,7 @@
         var price = Number(it.unitPrice) || 0, cost = Number(it.unitCost) || 0;
         moves.push({
           kind: 'sale', via: via, docId: doc.id, clientId: doc.clientId, date: doc.date || '', order: 1,
-          delta: -qty, qty: qty, price: price, cost: cost, total: qty * price, profit: qty * (price - cost),
+          delta: -qty, qty: qty, price: price, cost: cost, est: !!it.costEst, total: qty * price, profit: qty * (price - cost),
           credit: !!doc.credit, debt: via === 'job' ? jobBalance(doc) : saleBalance(doc),
           whole: via === 'sale' && doc.items.length === 1, // la deuda es solo de este producto
           installed: via === 'job' || !!doc.installed,
@@ -1637,11 +1657,12 @@
         });
       });
     };
-    (state.data.sales || []).forEach(function (s) { sell(s, 'sale'); });
-    (state.data.jobs || []).forEach(function (j) { sell(j, 'job'); });
+    (D.sales || []).forEach(function (s) { sell(s, 'sale'); });
+    (D.jobs || []).forEach(function (j) { sell(j, 'job'); });
     ((p && p.adjusts) || []).forEach(function (a) {
       var qty = Number(a.qty) || 0;
-      moves.push({ kind: 'adjust', date: a.date || '', order: 2, delta: -qty, qty: qty, reason: a.reason || '', cost: a.cost != null ? Number(a.cost) : (Number(p.cost) || 0) });
+      var delta = adjustDelta(a);
+      moves.push({ kind: 'adjust', id: a.id, atype: a.type || 'loss', date: a.date || '', order: a.type === 'initial' ? 0 : 2, delta: delta, qty: qty, priced: a.type === 'initial', est: !!a.est, reason: a.reason || '', cost: a.cost != null ? Number(a.cost) : (Number(p.cost) || 0) });
     });
     moves.forEach(function (m, i) { m.i = i; });
     moves.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.order - b.order) || (a.i - b.i); });
@@ -1654,10 +1675,11 @@
     var out = sum(sales, 'qty'), revenue = sum(sales, 'total'), profit = sum(sales, 'profit');
     return {
       moves: moves, sales: sales, transit: transit, lastBuy: lastBuy, diff: bal,
-      entered: sum(moves.filter(function (m) { return m.kind === 'buy'; }), 'qty'),
-      out: out, lost: sum(moves.filter(function (m) { return m.kind === 'adjust'; }), 'qty'),
+      entered: sum(moves.filter(function (m) { return m.delta > 0; }), 'qty'),
+      out: out, lost: sum(moves.filter(function (m) { return m.kind === 'adjust' && m.delta < 0; }), 'qty'),
       revenue: revenue, profit: profit, discount: sum(sales, 'discount'), costOut: revenue - profit,
       noCost: sum(sales.filter(function (m) { return !m.cost; }), 'qty'),
+      est: sales.some(function (m) { return m.est; }),
       margin: revenue > 0 ? Math.round(profit / revenue * 100) : 0,
       avg: out ? revenue / out : 0,
       max: prices.length ? Math.max.apply(null, prices) : 0,
@@ -1684,7 +1706,7 @@
   }
   function inventoryValue() {
     return (state.data.products || []).reduce(function (a, p) {
-      return a + (Number(p.stock) || 0) * (Number(p.cost) || 0);
+      return a + Math.max(0, Number(p.stock) || 0) * (Number(p.cost) || 0);
     }, 0);
   }
   function pendingPurchases() {
@@ -1692,18 +1714,49 @@
   }
   // Aplica una compra al stock: promedio ponderado del costo + suma unidades.
   // Cada item ya debe traer su unitCost (real, con prorrateo si es importación).
-  function applyPurchaseToStock(d, purchase) {
-    (purchase.items || []).forEach(function (it) {
+  function applyPurchaseToStock(d, pur) {
+    (pur.items || []).forEach(function (it) {
       var p = (d.products || []).find(function (x) { return x.id === it.productId; });
-      if (!p) return;
-      var oldStock = Number(p.stock) || 0;
-      var oldCost = Number(p.cost) || 0;
       var qty = Number(it.qty) || 0;
-      var unitCost = Number(it.unitCost) || 0;
-      if (qty <= 0) return;
-      p.cost = oldStock + qty > 0 ? ((oldStock * oldCost) + (qty * unitCost)) / (oldStock + qty) : unitCost;
-      p.stock = oldStock + qty;
-      delete p.archived; // entró mercadería: vuelve a la lista
+      if (qty > 0) moveStock(p, qty, Number(it.unitCost) || 0);
+    });
+  }
+  // Costo promedio recalculado desde el historial: las entradas promedian y las
+  // salidas no lo mueven. Se usa al editar o borrar una compra o un ajuste.
+  function recalcCost(d, p) {
+    if (!p) return;
+    var mv = productMovements(p.id, d), q = Math.max(0, mv.diff), c = null, est = false;
+    mv.moves.forEach(function (m) {
+      if (m.delta > 0 && m.priced) {
+        if (c === null || q <= 0) { c = m.cost; est = !!m.est; }
+        else { c = (q * c + m.delta * m.cost) / (q + m.delta); est = est || !!m.est; }
+      }
+      q += m.delta;
+    });
+    p.cost = c || 0;
+    if (est) p.costEst = true; else delete p.costEst;
+  }
+  // Cambia (o quita, con next = null) una compra ya recibida: corrige el stock por
+  // la diferencia y recalcula el costo. Lo ya vendido conserva su costo congelado.
+  function replacePurchase(d, id, next) {
+    var old = (d.purchases || []).find(function (x) { return x.id === id; });
+    if (!old) return;
+    var delta = {};
+    var add = function (b, sign) {
+      if (b && b.status === 'received') (b.items || []).forEach(function (it) {
+        delta[it.productId] = (delta[it.productId] || 0) + sign * (Number(it.qty) || 0);
+      });
+    };
+    add(old, -1);
+    add(next, 1);
+    d.purchases = next ? d.purchases.map(function (x) { return x.id === id ? next : x; })
+      : d.purchases.filter(function (x) { return x.id !== id; });
+    Object.keys(delta).forEach(function (pid) {
+      var p = (d.products || []).find(function (x) { return x.id === pid; });
+      if (!p) return;
+      p.stock = (Number(p.stock) || 0) + delta[pid];
+      if (p.stock > 0) delete p.archived;
+      recalcCost(d, p);
     });
   }
 
@@ -1821,7 +1874,12 @@
     document.getElementById('buf-sum-label').textContent = buForm.type === 'import' ? 'Suma base del pedido' : 'Total de la compra';
     document.getElementById('buf-paid-wrap').style.display = buForm.type === 'import' ? '' : 'none';
     document.getElementById('buf-hint').style.display = buForm.type === 'import' ? '' : 'none';
-    document.getElementById('buf-save').textContent = buForm.type === 'import' ? 'Guardar pedido (pagué)' : 'Guardar compra';
+    document.getElementById('buf-save').textContent = buForm.id ? 'Guardar cambios' : buForm.type === 'import' ? 'Guardar pedido (pagué)' : 'Guardar compra';
+    document.getElementById('buf-type-wrap').hidden = !!buForm.id;
+    document.getElementById('buf-recv-wrap').hidden = !(buForm.received && buForm.type === 'import');
+    document.getElementById('buf-edit-hint').hidden = !buForm.received;
+    if (buForm.id) document.getElementById('buf-hint').style.display = 'none';
+    buForm.shortOk = false;
 
     var box = document.getElementById('buf-items');
     var html = '';
@@ -1929,16 +1987,22 @@
       });
     });
   }
-  function openPurchaseModal() {
-    if (!activeProducts().length) {
+  function openPurchaseModal(b) {
+    if (!b && !activeProducts().length) {
       toast('Primero cargá al menos un producto en el catálogo.');
       openProductModal(null);
       return;
     }
-    buForm = { type: 'import', items: [{ kind: 'item', productId: '', qty: 1, unitBase: 0 }] };
-    document.getElementById('buf-date').value = todayIso();
-    document.getElementById('buf-paid').value = '';
-    document.getElementById('buf-note').value = '';
+    buForm = b ? {
+      id: b.id, type: b.type, received: b.status === 'received',
+      items: (b.items || []).map(function (it) { return { kind: 'item', productId: it.productId, qty: it.qty, unitBase: Math.round(Number(it.unitBase) || 0) }; })
+    } : { id: null, type: 'import', received: false, items: [{ kind: 'item', productId: '', qty: 1, unitBase: 0 }] };
+    document.getElementById('buf-title').textContent = b ? 'Editar compra' : 'Nueva compra';
+    document.getElementById('buf-date').value = b ? b.paidDate : todayIso();
+    document.getElementById('buf-paid').value = b && b.paidAmount ? dots(b.paidAmount) : '';
+    document.getElementById('buf-note').value = b ? (b.note || '') : '';
+    document.getElementById('buf-rdate').value = b ? (b.receivedDate || '') : '';
+    document.getElementById('buf-total').value = b && b.totalFinal ? dots(b.totalFinal) : '';
     var err = document.getElementById('buf-err');
     err.hidden = true;
     err.textContent = '';
@@ -1986,48 +2050,55 @@
     var sum = flat.items.reduce(function (a, it) { return a + it.qty * it.unitBase; }, 0);
     var isImport = buForm.type === 'import';
     var paid = isImport ? (parseMoney(document.getElementById('buf-paid').value) || sum) : sum;
+    var received = !isImport || buForm.received;
+    var total = isImport ? (received ? parseMoney(document.getElementById('buf-total').value) : 0) : sum;
+    if (isImport && received && total <= 0) { buErr('Cargá el costo total final del lote.'); return; }
+    var factor = received && sum > 0 ? total / sum : 1;
     var purchase = {
-      id: uid(), type: buForm.type, status: isImport ? 'paid' : 'received',
-      paidDate: date, receivedDate: isImport ? '' : date, note: note,
-      paidAmount: paid, totalFinal: isImport ? 0 : sum,
+      id: buForm.id || uid(), type: buForm.type, status: received ? 'received' : 'paid',
+      paidDate: date, receivedDate: !isImport ? date : received ? (document.getElementById('buf-rdate').value || date) : '', note: note,
+      paidAmount: paid, totalFinal: total,
       items: flat.items.map(function (it) {
-        return isImport ? it : { productId: it.productId, qty: it.qty, unitBase: it.unitBase, unitCost: it.unitBase };
+        return received ? { productId: it.productId, qty: it.qty, unitBase: it.unitBase, unitCost: it.unitBase * factor } : it;
       })
     };
+    if (buForm.id) {
+      var cur = (state.data.purchases || []).find(function (x) { return x.id === buForm.id; });
+      if (!cur) { buErr('Esta compra ya no existe.'); return; }
+      var short = shortAfterPurchase(cur, purchase);
+      if (short && !buForm.shortOk) {
+        buErr('Ya vendiste más unidades: ' + short + '. Si está bien, tocá Guardar otra vez.');
+        buForm.shortOk = true;
+        return;
+      }
+    }
     mutate(function (d) {
+      if (buForm.id) { replacePurchase(d, buForm.id, purchase); return; }
       d.purchases.push(purchase);
-      if (!isImport) applyPurchaseToStock(d, purchase);
+      if (received) applyPurchaseToStock(d, purchase);
     });
     closePurchaseModal();
     vib(30);
-    toast(isImport ? 'Pedido guardado — cuando llegue, tocá «Llegó la mercadería».' : 'Compra guardada y stock actualizado.');
+    toast(buForm.id ? 'Compra actualizada.' : isImport ? 'Pedido guardado — cuando llegue, tocá «Llegó la mercadería».' : 'Compra guardada y stock actualizado.');
+  }
+  // Productos que quedarían con unidades de menos al cambiar o borrar una compra
+  function shortAfterPurchase(cur, next) {
+    var d = JSON.parse(JSON.stringify({ products: state.data.products, purchases: state.data.purchases, sales: state.data.sales, jobs: state.data.jobs }));
+    replacePurchase(d, cur.id, next);
+    return d.products.filter(function (p) {
+      var now = Number(p.stock) || 0;
+      return now < 0 && now < (Number(productById(p.id).stock) || 0);
+    }).map(function (p) { return p.name + ' (faltarían ' + (-p.stock) + ')'; }).join(', ');
   }
   // Borrar un pedido "en viaje" = simple. Borrar uno ya "recibido" = deshacerlo:
-  // las unidades y su costo salen del stock (revierte el promedio ponderado).
+  // las unidades salen del stock y se recalcula el costo promedio.
   function delPurchase(id) {
     var b = (state.data.purchases || []).find(function (x) { return x.id === id; });
-    var wasReceived = !!(b && b.status === 'received');
-    mutate(function (d) {
-      var pur = (d.purchases || []).find(function (x) { return x.id === id; });
-      if (!pur) return;
-      if (pur.status === 'received') {
-        (pur.items || []).forEach(function (it) {
-          var p = (d.products || []).find(function (x) { return x.id === it.productId; });
-          if (!p) return;
-          var qty = Number(it.qty) || 0;
-          if (qty <= 0) return;
-          var oldStock = Number(p.stock) || 0;
-          var oldValue = oldStock * (Number(p.cost) || 0);
-          var newStock = Math.max(0, oldStock - qty);
-          var removedQty = oldStock - newStock;
-          p.stock = newStock;
-          p.cost = newStock > 0 ? Math.max(0, (oldValue - removedQty * (Number(it.unitCost) || 0)) / newStock) : 0;
-        });
-      }
-      d.purchases = (d.purchases || []).filter(function (x) { return x.id !== id; });
-    });
+    if (!b) return;
+    var wasReceived = b.status === 'received', short = shortAfterPurchase(b, null);
+    mutate(function (d) { replacePurchase(d, id, null); });
     vib(30);
-    toast(wasReceived ? 'Pedido eliminado — unidades y costo revertidos del stock.' : 'Pedido eliminado.');
+    toast(short ? '⚠ Compra eliminada. Ya habías vendido unidades: ' + short + '.' : wasReceived ? 'Compra eliminada: las unidades salieron del stock.' : 'Pedido eliminado.', short ? 6000 : 0);
   }
 
   // ===== Modal llegada de mercadería (paso 2 con prorrateo) =====
@@ -2088,54 +2159,90 @@
     toast('Mercadería ingresada al stock con su costo real.');
   }
 
-  // ===== Modal ajuste de stock (merma) =====
+  // ===== Modal ajuste de stock (rotura, stock inicial, conteo) =====
   var adjModalEl = document.getElementById('modal-adjust');
   var ajForm = {};
   function openAdjustModal(productId) {
     var p = productById(productId);
     if (!p) return;
-    if ((Number(p.stock) || 0) <= 0) { toast('Este producto no tiene stock para descontar.'); return; }
-    ajForm = { productId: productId };
-    document.getElementById('ajf-sub').textContent = p.name + ' — en stock: ' + (Number(p.stock) || 0);
-    document.getElementById('ajf-qty').value = '1';
-    document.getElementById('ajf-qty').max = String(Number(p.stock) || 1);
+    var stock = Number(p.stock) || 0;
+    ajForm = { productId: productId, mode: stock > 0 ? 'loss' : stock < 0 ? 'count' : 'initial', est: false };
+    document.getElementById('ajf-sub').textContent = p.name + ' — en stock: ' + stock;
+    document.getElementById('ajf-qty').value = stock < 0 ? '0' : '1';
     document.getElementById('ajf-date').value = todayIso();
     document.getElementById('ajf-reason').value = '';
-    var err = document.getElementById('ajf-err');
-    err.hidden = true;
-    err.textContent = '';
+    document.getElementById('ajf-cost').value = p.cost ? dots(p.cost) : '';
+    renderAdjustForm();
     if (adjModalEl.hidden) histPush();
     adjModalEl.hidden = false;
+  }
+  function renderAdjustForm() {
+    var el = function (id) { return document.getElementById(id); };
+    var p = productById(ajForm.productId), m = ajForm.mode, stock = Number(p && p.stock) || 0;
+    [['loss', 'ajf-m-loss'], ['initial', 'ajf-m-initial'], ['count', 'ajf-m-count']].forEach(function (x) { el(x[1]).classList.toggle('active', m === x[0]); });
+    el('ajf-real').classList.toggle('active', !ajForm.est);
+    el('ajf-est').classList.toggle('active', ajForm.est);
+    el('ajf-cost-wrap').hidden = m !== 'initial';
+    el('ajf-qty-label').textContent = m === 'loss' ? 'Unidades a descontar *' : m === 'initial' ? 'Unidades que ya tenías *' : 'Unidades que contaste *';
+    el('ajf-reason-label').textContent = m === 'loss' ? 'Motivo *' : 'Nota (opcional)';
+    el('ajf-reason').placeholder = m === 'loss' ? 'Ej.: llegó roto de fábrica' : m === 'initial' ? 'Ej.: compra anterior a la app' : 'Ej.: conteo de fin de mes';
+    el('ajf-save').textContent = m === 'loss' ? 'Descontar' : m === 'initial' ? 'Sumar al stock' : 'Guardar conteo';
+    var diff = (Number(el('ajf-qty').value) || 0) - stock;
+    el('ajf-hint').textContent = m === 'loss' ? 'Queda registrada como merma y se resta en el resultado de Finanzas.'
+      : m === 'initial' ? 'Para productos que ya tenías antes de usar la app. No sale de caja ni cuenta como gasto.' + (ajForm.est ? ' La ganancia va a decir «estimada» mientras queden unidades con este costo.' : '')
+      : diff === 0 ? 'Coincide con la app: no hay nada que corregir.'
+      : diff < 0 ? 'Faltan ' + unidades(-diff) + ': se registran como merma.'
+      : 'Sobran ' + unidades(diff) + ': se suman al stock y compensan la merma.';
+    el('ajf-err').hidden = true;
   }
   function closeAdjustModal() { if (!adjModalEl.hidden) { adjModalEl.hidden = true; histConsume(); } }
   function submitAdjust() {
     var p = productById(ajForm.productId);
     if (!p) { closeAdjustModal(); return; }
-    var qty = Number(document.getElementById('ajf-qty').value) || 0;
+    var m = ajForm.mode, stock = Number(p.stock) || 0;
+    var raw = document.getElementById('ajf-qty').value;
+    var qty = Math.floor(Number(raw) || 0);
     var reason = document.getElementById('ajf-reason').value.trim();
-    var err = document.getElementById('ajf-err');
-    if (qty < 1 || qty > (Number(p.stock) || 0)) {
-      err.textContent = 'La cantidad tiene que estar entre 1 y ' + (Number(p.stock) || 0) + '.';
-      err.hidden = false;
-      return;
-    }
-    if (!reason) {
-      err.textContent = 'Contá el motivo (queda en el historial).';
-      err.hidden = false;
-      return;
+    var cost = parseMoney(document.getElementById('ajf-cost').value);
+    var fail = function (t) { var e = document.getElementById('ajf-err'); e.textContent = t; e.hidden = false; };
+    if (m === 'loss') {
+      if (stock <= 0) { fail('No hay stock para descontar.'); return; }
+      if (qty < 1 || qty > stock) { fail('La cantidad tiene que estar entre 1 y ' + stock + '.'); return; }
+      if (!reason) { fail('Contá el motivo (queda en el historial).'); return; }
+    } else if (m === 'initial') {
+      if (qty < 1 || qty > 9999) { fail('Cargá cuántas unidades tenías.'); return; }
+      if (cost <= 0) { fail('Cargá el costo por unidad. Si no lo sabés, poné uno aproximado y marcá «Estimado».'); return; }
+    } else {
+      if (raw === '' || qty < 0 || qty > 9999) { fail('Cargá cuántas unidades contaste.'); return; }
+      if (qty === stock) { closeAdjustModal(); toast('El conteo coincide: no hubo cambios.'); return; }
     }
     var date = document.getElementById('ajf-date').value || todayIso();
     mutate(function (d) {
-      var pp = (d.products || []).find(function (x) { return x.id === ajForm.productId; });
-      if (!pp) return;
-      pp.stock = Math.max(0, (Number(pp.stock) || 0) - qty);
+      var pp = d.products.find(function (x) { return x.id === ajForm.productId; });
+      var a = { id: uid(), date: date, qty: m === 'count' ? Math.abs(qty - stock) : qty, reason: reason, cost: m === 'initial' ? cost : Number(pp.cost) || 0 };
+      if (m !== 'loss') a.type = m;
+      if (m === 'count' && qty > stock) a.up = true;
+      if (m === 'initial' && ajForm.est) a.est = true;
       pp.adjusts = pp.adjusts || [];
-      // se guarda el costo vigente para valorizar la merma en el estado de resultados
-      pp.adjusts.push({ id: uid(), date: date, qty: qty, reason: reason, cost: Number(pp.cost) || 0 });
+      pp.adjusts.push(a);
+      moveStock(pp, adjustDelta(a), a.cost, m === 'initial' ? a.est : pp.costEst);
     });
     closeAdjustModal();
     vib(30);
-    toast('Stock ajustado: −' + qty + '. Quedó registrado como merma.');
+    toast(m === 'loss' ? 'Stock ajustado: −' + qty + '. Quedó registrado como merma.' : m === 'initial' ? 'Se sumaron ' + unidades(qty) + ' al stock.' : 'Conteo guardado: el stock queda en ' + qty + '.');
+  }
+  // Deshace un ajuste cargado por error
+  function delAdjust(pid, id) {
+    mutate(function (d) {
+      var p = d.products.find(function (x) { return x.id === pid; });
+      var a = p && (p.adjusts || []).find(function (x) { return x.id === id; });
+      if (!a) return;
+      p.adjusts = p.adjusts.filter(function (x) { return x !== a; });
+      p.stock = (Number(p.stock) || 0) - adjustDelta(a);
+      if (p.stock > 0) delete p.archived;
+      if (a.type === 'initial') recalcCost(d, p);
+    });
+    toast('Ajuste borrado: el stock volvió a como estaba.');
   }
 
   // ===== Notificaciones (máx. 1/día) =====
@@ -3169,7 +3276,8 @@
       (p.adjusts || []).forEach(function (a) {
         var am = (a.date || '').slice(0, 7);
         var unit = a.cost != null ? Number(a.cost) : (Number(p.cost) || 0);
-        if (am) bkt(am).mermas += (Number(a.qty) || 0) * unit;
+        // el stock inicial no es ganancia ni pérdida; un sobrante de conteo compensa
+        if (am && a.type !== 'initial') bkt(am).mermas -= adjustDelta(a) * unit;
       });
     });
     return Object.keys(map).sort().reverse().map(function (ym) {
@@ -3466,7 +3574,7 @@
     html += '<div class="eco-card"><div class="eco-title">📊 Resultado económico</div>' +
       '<div class="eco-row"><span>Ingresos facturados (trabajos + ventas)</span><span class="mono">' + esc(fmtG(T.facturado)) + '</span></div>' +
       '<div class="eco-row"><span>− Costo de los productos vendidos</span><span class="mono red">− ' + esc(fmtG(T.cogs)) + '</span></div>' +
-      '<div class="eco-row"><span>− Mermas (roturas / pérdidas)</span><span class="mono red">− ' + esc(fmtG(T.mermas)) + '</span></div>' +
+      '<div class="eco-row"><span>− Mermas (roturas / pérdidas)</span><span class="mono red">' + esc(fmtGS(-T.mermas)) + '</span></div>' +
       '<div class="eco-row sub"><span>Margen bruto' + esc(pct(tBruto)) + '</span><span class="mono ' + (tBruto >= 0 ? 'green' : 'red') + '">' + esc(fmtGS(tBruto)) + '</span></div>' +
       '<div class="eco-row"><span>− Gastos operativos</span><span class="mono red">− ' + esc(fmtG(T.gastos)) + '</span></div>' +
       '<div class="eco-row total"><span>Resultado neto' + esc(pct(tNeto)) + '</span><span class="mono ' + (tNeto >= 0 ? 'green' : 'red') + '">' + esc(fmtGS(tNeto)) + '</span></div></div>';
@@ -3587,7 +3695,7 @@
     html += '<div class="eco-card"><div class="eco-title">📊 Resultado económico del mes</div>' +
       '<div class="eco-row"><span>Ingresos facturados</span><span class="mono">' + esc(fmtG(totF)) + '</span></div>' +
       '<div class="eco-row"><span>− Costo de los productos vendidos</span><span class="mono red">− ' + esc(fmtG(mrow.cogs)) + '</span></div>' +
-      '<div class="eco-row"><span>− Mermas</span><span class="mono red">− ' + esc(fmtG(mrow.mermas)) + '</span></div>' +
+      '<div class="eco-row"><span>− Mermas</span><span class="mono red">' + esc(fmtGS(-mrow.mermas)) + '</span></div>' +
       '<div class="eco-row sub"><span>Margen bruto</span><span class="mono ' + (mrow.bruto >= 0 ? 'green' : 'red') + '">' + esc(fmtGS(mrow.bruto)) + '</span></div>' +
       '<div class="eco-row"><span>− Gastos operativos</span><span class="mono red">− ' + esc(fmtG(totG)) + '</span></div>' +
       '<div class="eco-row total"><span>Resultado neto</span><span class="mono ' + (mrow.neto >= 0 ? 'green' : 'red') + '">' + esc(fmtGS(mrow.neto)) + '</span></div></div>';
@@ -3825,7 +3933,25 @@
   }
 
   // ===== Render: Stock =====
-  function productRowHtml(p) {
+  // Búsqueda por nombre, marca, modelo, categoría o serie. Devuelve null si no
+  // coincide, o el texto a mostrar cuando coincidió por un número de serie.
+  function productMatch(p, q) {
+    var sp = p.spec || {};
+    if (!q || norm([p.name, p.category, sp.brand, sp.model, p.notes].join(' ')).indexOf(q) !== -1) return '';
+    var hit = null;
+    [state.data.sales, state.data.jobs].forEach(function (list) {
+      (list || []).forEach(function (x) {
+        (x.items || []).forEach(function (it) {
+          if (it.productId !== p.id) return;
+          (it.serials || []).forEach(function (n) {
+            if (norm(n).indexOf(q) !== -1) hit = 'Serie ' + n + ': vendida a ' + clientName(x.clientId) + ' el ' + dd(x.date);
+          });
+        });
+      });
+    });
+    return hit;
+  }
+  function productRowHtml(p, note) {
     var stock = Number(p.stock) || 0;
     var low = !p.archived && (Number(p.minStock) || 0) > 0 && stock <= (Number(p.minStock) || 0);
     var thumb = (p.photos || []).length ? (state.photoCache[p.photos[0].id] || PIXEL) : '';
@@ -3834,9 +3960,9 @@
         '<div class="prod-thumb ph"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8A97B0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16v13H4z"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></div>') +
       '<div class="prod-main"><div class="prod-name">' + esc(p.name) + '</div>' +
       '<div class="prod-sub"><span class="prod-cat">' + esc(p.category || 'Otro') + '</span>' +
-      (p.price ? ' · venta ' + esc(fmtG(p.price)) : ' · sin precio de venta') + '</div></div>' +
-      '<div class="prod-right"><span class="prod-stock' + (low ? ' low' : '') + '">' + stock + '</span>' +
-      '<span class="prod-stock-cap">' + (low ? 'stock bajo' : 'en stock') + '</span></div></button>';
+      (p.price ? ' · venta ' + esc(fmtG(p.price)) : ' · sin precio de venta') + '</div>' + (typeof note === 'string' && note ? '<div class="prod-note">' + esc(note) + '</div>' : '') + '</div>' +
+      '<div class="prod-right"><span class="prod-stock' + (low || stock < 0 ? ' low' : '') + '">' + Math.abs(stock) + '</span>' +
+      '<span class="prod-stock-cap">' + (stock < 0 ? (stock < -1 ? 'faltan' : 'falta') : low ? 'stock bajo' : 'en stock') + '</span></div></button>';
   }
   function renderStock() {
     var box = document.getElementById('stock-content');
@@ -3870,25 +3996,52 @@
     } else {
       var totVal = inventoryValue();
       html += '<div class="inv-line">Plata en stock (al costo): <span class="mono">' + esc(fmtG(totVal)) + '</span></div>';
-      html += prods.map(productRowHtml).join('');
     }
-    if (archP.length) {
-      html += '<button type="button" class="btn-white arch-toggle js-arch-products">' +
-        (state.showArchProducts ? 'Ocultar archivados' : 'Ver archivados · ' + archP.length) + '</button>';
-      if (state.showArchProducts) html += archP.map(productRowHtml).join('');
+    if (prods.length + archP.length) {
+      var cats = [];
+      prods.forEach(function (p) { var c = p.category || 'Otro'; if (cats.indexOf(c) === -1) cats.push(c); });
+      html += '<input type="search" id="stock-search" class="stock-search" autocomplete="off" placeholder="Buscar por nombre, marca o serie…" aria-label="Buscar producto" value="' + esc(state.stockQ || '') + '">';
+      html += '<div class="chip-row" id="stock-chips"></div><div class="stack" id="stock-list"></div>';
     }
 
     box.innerHTML = html;
-    var archBtn = box.querySelector('.js-arch-products');
-    if (archBtn) archBtn.addEventListener('click', function () { state.showArchProducts = !state.showArchProducts; render(); });
+    var searchEl = document.getElementById('stock-search');
+    var paintList = function () {
+      var f = state.stockFilter || '';
+      if (f === 'arch' && !archP.length) f = state.stockFilter = '';
+      if (f.indexOf('cat:') === 0 && cats.indexOf(f.slice(4)) === -1) f = state.stockFilter = '';
+      var none = prods.filter(function (p) { return (Number(p.stock) || 0) <= 0; });
+      var chips = [['', 'Todos']].concat(cats.length > 1 ? cats.map(function (c) { return ['cat:' + c, c]; }) : []);
+      if (low.length) chips.push(['low', 'Stock bajo · ' + low.length]);
+      if (none.length) chips.push(['none', 'Sin stock · ' + none.length]);
+      if (archP.length) chips.push(['arch', 'Archivados · ' + archP.length]);
+      if (!chips.some(function (c) { return c[0] === f; })) f = state.stockFilter = '';
+      var chipBox = document.getElementById('stock-chips');
+      chipBox.innerHTML = chips.length > 1 ? chips.map(function (c) {
+        return '<button type="button" class="cat-chip' + (f === c[0] ? ' active' : '') + (c[0] === 'arch' ? ' js-arch-products' : '') + '" data-sf="' + esc(c[0]) + '">' + esc(c[1]) + '</button>';
+      }).join('') : '';
+      chipBox.querySelectorAll('[data-sf]').forEach(function (el) {
+        el.addEventListener('click', function () { state.stockFilter = el.getAttribute('data-sf'); paintList(); });
+      });
+      var q = norm((state.stockQ || '').trim());
+      var list = f === 'arch' ? archP : f === 'low' ? low : f === 'none' ? none : f ? prods.filter(function (p) { return (p.category || 'Otro') === f.slice(4); }) : prods;
+      var rows = list.map(function (p) { return { p: p, note: productMatch(p, q) }; }).filter(function (x) { return x.note !== null; });
+      var listBox = document.getElementById('stock-list');
+      listBox.innerHTML = rows.length ? rows.map(function (x) { return productRowHtml(x.p, x.note); }).join('')
+        : '<div class="dashed-card">' + (q ? 'No encontré productos con «' + esc(state.stockQ.trim()) + '».' : 'No hay productos acá.') + '</div>';
+      listBox.querySelectorAll('[data-product]').forEach(function (el) {
+        el.addEventListener('click', function () { goProduct(el.getAttribute('data-product')); });
+      });
+    };
+    if (searchEl) {
+      searchEl.addEventListener('input', function () { state.stockQ = searchEl.value; paintList(); });
+      paintList();
+    }
     var comprasBtn = box.querySelector('.js-goto-compras');
     if (comprasBtn) comprasBtn.addEventListener('click', function () { go('compras'); });
     box.querySelector('.js-new-product').addEventListener('click', function () { openProductModal(null); });
     var sellBtn = box.querySelector('.js-sell');
     if (sellBtn) sellBtn.addEventListener('click', function () { openSaleModal({}); });
-    box.querySelectorAll('[data-product]').forEach(function (el) {
-      el.addEventListener('click', function () { goProduct(el.getAttribute('data-product')); });
-    });
   }
 
   // ===== Render: ficha de producto =====
@@ -3914,7 +4067,7 @@
     var stock = Number(p.stock) || 0;
     var html = '<div class="prod-stats prod-stats-3">' +
       statHtml('Entraron', String(mv.entered)) + statHtml('Salieron', String(mv.out), 'blue') + statHtml('Mermas', String(mv.lost), mv.lost ? 'red' : '') +
-      statHtml('En stock', String(stock), stock <= 0 ? 'red' : '') + statHtml('En viaje', String(mv.transit)) + statHtml('Al costo', mill(stock * (Number(p.cost) || 0))) + '</div>';
+      statHtml(stock < 0 ? 'Faltan' : 'En stock', String(Math.abs(stock)), stock <= 0 ? 'red' : '') + statHtml('En viaje', String(mv.transit)) + statHtml('Al costo', mill(Math.max(0, stock) * (Number(p.cost) || 0))) + '</div>';
     html += diffNoteHtml(mv);
 
     html += '<div class="panel"><div class="panel-label">Resultado de lo vendido</div>';
@@ -3922,7 +4075,7 @@
       html += kvHtml([
         ['Vendido', fmtG(mv.revenue), 'blue'],
         ['Costo', '− ' + fmtG(mv.costOut)],
-        ['Ganancia', fmtGS(mv.profit) + ' · ' + mv.margin + '%', mv.profit < 0 ? 'red' : 'green']
+        ['Ganancia' + (mv.est ? ' estimada' : ''), fmtGS(mv.profit) + ' · ' + mv.margin + '%', mv.profit < 0 ? 'red' : 'green']
       ]);
       if (mv.noCost) html += '<div class="diff-note in">⚠ ' + esc(unidades(mv.noCost)) + ' sin costo cargado: la ganancia real es menor.</div>';
       html += '<div class="kv-foot">Sin mano de obra, gastos ni mermas.</div>';
@@ -3937,7 +4090,7 @@
     if (mv.discount) rows.push(['Descuentos dados', fmtG(mv.discount)]);
     html += '<div class="panel"><div class="panel-label">Precios por unidad</div>' + kvHtml(rows) + '</div>';
 
-    var crows = [['Costo promedio', p.cost ? fmtG(p.cost) : '—'], ['Garantía', p.warranty ? p.warranty + (p.warranty === 1 ? ' mes' : ' meses') : 'Sin garantía']];
+    var crows = [['Costo promedio' + (p.costEst ? ' (estimado)' : ''), p.cost ? fmtG(p.cost) : '—'], ['Garantía', p.warranty ? p.warranty + (p.warranty === 1 ? ' mes' : ' meses') : 'Sin garantía']];
     if (mv.lastBuy) crows.push(['Última compra', dd(mv.lastBuy.date) + ' · ' + fmtG(mv.lastBuy.cost)]);
     if (mv.last) crows.push(['Última venta', dd(mv.last.date) + ' · ' + fmtG(mv.last.price)]);
     html += '<div class="panel"><div class="panel-label">Costo, garantía y fechas</div>' + kvHtml(crows) + '</div>';
@@ -3966,7 +4119,7 @@
     html += '<div class="photo-add" data-ph-add="prod:' + esc(p.id) + '">' +
       '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/></svg>' +
       '<span>Agregar</span></div></div></div>';
-    return html + '<button type="button" class="btn-ghost-danger btn-full js-adjust">Ajustar stock (rotura / pérdida)</button>';
+    return html + '<button type="button" class="btn-ghost-danger btn-full js-adjust">Ajustar stock (rotura, stock inicial o conteo)</button>';
   }
   function prodSalidasHtml(mv) {
     if (!mv.sales.length) return '<div class="dashed-card">Todavía no vendiste este producto.</div>';
@@ -4003,7 +4156,7 @@
         '<span><i>Lista</i>' + esc(m.list ? fmtG(m.list) : '—') + '</span>' +
         '<span><i>Descuento</i>' + esc(!m.list ? '—' : m.discount ? fmtG(m.discount) + ' (' + Math.round((m.list - m.price) / m.list * 100) + '%)' : 'Sin descuento') + '</span>' +
         '<span><i>Total</i><b class="blue">' + esc(fmtG(m.total)) + '</b></span>' +
-        '<span><i>Ganancia</i><b class="' + (m.profit < 0 ? 'red' : 'green') + '">' + esc(m.cost ? fmtGS(m.profit) : '—') + '</b></span></span>' +
+        '<span><i>Ganancia' + (m.est ? ' estimada' : '') + '</i><b class="' + (m.profit < 0 ? 'red' : 'green') + '">' + esc(m.cost ? fmtGS(m.profit) : '—') + '</b></span></span>' +
         (m.serials.length ? '<span class="out-line">' + esc((m.serials.length > 1 ? 'Series: ' : 'Serie: ') + m.serials.join(', ')) + '</span>' : '') +
         '<span class="out-chips">' + chips + '</span>' +
         (m.warranty ? '<span class="warranty-chip ' + (m.warranty.active ? 'ok">🛡 Garantía hasta ' : 'off">Garantía vencida el ') + esc(dd(m.warranty.until)) + '</span>' : '') +
@@ -4024,15 +4177,15 @@
         name = clientName(m.clientId);
         sub = (m.via === 'job' ? 'Trabajo' : 'Venta') + ' · ' + fmtG(m.price) + ' c/u';
       } else {
-        name = 'Rotura o pérdida';
-        sub = m.reason;
+        name = m.atype === 'initial' ? 'Stock inicial' : m.atype === 'count' ? (m.delta > 0 ? 'Conteo: sobraban' : 'Conteo: faltaban') : 'Rotura o pérdida';
+        sub = (m.atype === 'initial' ? 'Costo ' + fmtG(m.cost) + ' c/u' + (m.est ? ' (estimado)' : '') : '') + (m.reason ? (m.atype === 'initial' ? ' · ' : '') + m.reason : '');
       }
       var inner = '<span class="regd-main"><span class="regd-name">' + esc(name) + '</span>' +
         '<span class="regd-sub">' + esc(dd(m.date) + (sub ? ' · ' + sub : '')) + '</span></span>' +
         '<span class="mv-qty ' + (m.delta > 0 ? 'in' : 'out') + '">' + (m.delta > 0 ? '+' : '−') + m.qty + '</span>' +
         '<span class="mv-bal' + (m.balance < 0 ? ' red' : '') + '">' + String(m.balance).replace('-', '−') + '</span>';
       return m.kind === 'sale' ? '<button type="button" class="regd-row tap mv-row"' + openCliAttr(m.clientId) + '>' + inner + '</button>'
-        : '<div class="regd-row mv-row">' + inner + '</div>';
+        : '<div class="regd-row mv-row">' + inner + '</div>' + (m.kind === 'adjust' && m.id ? '<button type="button" class="mv-undo" data-adj-del="' + esc(m.id) + '">' + (state.confirmKey === 'deladj:' + m.id ? '¿Seguro? Tocá otra vez' : 'Borrar este ajuste') + '</button>' : '');
     }).join('');
     if (mv.diff) {
       html += '<div class="regd-row mv-row"><span class="regd-main"><span class="regd-name">Diferencia sin registro</span>' +
@@ -4065,7 +4218,7 @@
     html += '<div class="info-card"><div class="info-card-top">' +
       '<div class="info-main"><div class="info-name">' + esc(p.name) + '</div>' +
       '<div class="info-meta"><span class="prod-cat">' + esc(p.category || 'Otro') + '</span></div></div>' +
-      '<div class="prod-right"><div class="prod-stock' + (low || stock <= 0 ? ' low' : '') + '">' + stock + '</div><div class="prod-stock-cap">en stock</div></div></div>' +
+      '<div class="prod-right"><div class="prod-stock' + (low || stock <= 0 ? ' low' : '') + '">' + Math.abs(stock) + '</div><div class="prod-stock-cap">' + (stock < 0 ? (stock < -1 ? 'faltan' : 'falta') : 'en stock') + '</div></div></div>' +
       ((p.notes || '').trim() ? '<div class="notes-box">' + esc(p.notes) + '</div>' : '') + '</div>';
     if (low) html += '<div class="lowstock-banner"><span>⚠ Stock bajo (avisar cuando queden ≤ ' + esc(String(p.minStock)) + ').</span></div>';
 
@@ -4098,6 +4251,10 @@
       el.addEventListener('click', pick);
       el.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
     });
+    box.querySelectorAll('[data-adj-del]').forEach(function (el) {
+      var id = el.getAttribute('data-adj-del');
+      el.addEventListener('click', function () { confirm2('deladj:' + id, function () { delAdjust(p.id, id); }); });
+    });
     box.querySelectorAll('[data-pcli]').forEach(function (el) {
       el.addEventListener('click', function () { goClient(el.getAttribute('data-pcli'), { productId: p.id }); });
     });
@@ -4123,6 +4280,23 @@
   }
 
   // ===== Render: Compras =====
+  function purDetailHtml(b) {
+    if (state.openPur !== b.id) return '';
+    var recv = b.status === 'received', sum = 0;
+    var html = '<div class="pur-detail">' + (b.items || []).map(function (it) {
+      var p = productById(it.productId), base = Number(it.unitBase) || 0, fin = Number(it.unitCost) || 0, qty = Number(it.qty) || 0;
+      sum += qty * base;
+      return '<div class="pur-line"><button type="button" class="pur-prod"' + (p ? ' data-product="' + esc(p.id) + '"' : ' disabled') + '>' + esc((p ? p.name : '(producto eliminado)') + ' × ' + qty) + '</button>' +
+        kvHtml([['Costo base c/u', fmtG(base)]].concat(recv ? [['Costo final c/u', fmtG(fin)], ['Total', fmtG(qty * fin)]] : [['Total base', fmtG(qty * base)]])) + '</div>';
+    }).join('');
+    var rows = [['Suma base', fmtG(sum)], ['Pagado el ' + dd(b.paidDate), fmtG(b.paidAmount)]];
+    if (recv) {
+      var extra = (Number(b.totalFinal) || 0) - sum;
+      if (b.type === 'import') rows.push(['Flete, aduana y otros', fmtGS(extra) + (sum ? ' · ' + Math.round(extra / sum * 100) + '%' : '')]);
+      rows.push(['Costo total final', fmtG(b.totalFinal), 'blue']);
+    }
+    return html + kvHtml(rows) + '</div>';
+  }
   function renderCompras() {
     var box = document.getElementById('compras-content');
     var all = (state.data.purchases || []).slice()
@@ -4138,6 +4312,11 @@
       }).join(' · ');
     };
 
+    var actions = function (b, delLbl) {
+      return '<button type="button" class="btn-ghost" data-pur-open="' + esc(b.id) + '">' + (state.openPur === b.id ? 'Cerrar' : 'Detalle') + '</button>' +
+        '<button type="button" class="btn-ghost" data-pur-edit="' + esc(b.id) + '">Editar</button>' +
+        '<button type="button" class="btn-ghost-danger" data-pur-del="' + esc(b.id) + '" aria-label="Eliminar">' + delLbl + '</button>';
+    };
     var html = '<div class="detail-header">' +
       '<button type="button" class="btn-white js-back"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>Volver</button>' +
       '<div class="spacer"></div></div>';
@@ -4156,8 +4335,7 @@
           '<div class="pur-paid">Pagado: <span class="mono">' + esc(fmtG(b.paidAmount)) + '</span></div>' +
           '<div class="alert-actions">' +
           '<button type="button" class="btn-pay" data-pur-recv="' + esc(b.id) + '">📦 Llegó la mercadería</button>' +
-          '<button type="button" class="btn-ghost-danger" data-pur-del="' + esc(b.id) + '">' + delLbl + '</button>' +
-          '</div></div>';
+          actions(b, delLbl) + '</div>' + purDetailHtml(b) + '</div>';
       }).join('');
     }
 
@@ -4172,8 +4350,7 @@
           '<div class="pur-items">' + esc(itemsTxt(b)) + '</div>' +
           '<div class="pur-paid">Costo total final: <span class="mono">' + esc(fmtG(b.totalFinal)) + '</span></div>' +
           '<div class="alert-actions">' +
-          '<button type="button" class="btn-ghost-danger" data-pur-del="' + esc(b.id) + '">' + delLbl + '</button>' +
-          '</div></div>';
+          actions(b, delLbl) + '</div>' + purDetailHtml(b) + '</div>';
       }).join('');
     } else {
       html += '<div class="dashed-card">Todavía no hay compras recibidas.</div>';
@@ -4181,7 +4358,18 @@
 
     box.innerHTML = html;
     box.querySelector('.js-back').addEventListener('click', function () { go('stock'); });
-    box.querySelector('.js-new-purchase').addEventListener('click', openPurchaseModal);
+    box.querySelector('.js-new-purchase').addEventListener('click', function () { openPurchaseModal(null); });
+    box.querySelectorAll('[data-pur-open]').forEach(function (el) {
+      el.addEventListener('click', function () { var id = el.getAttribute('data-pur-open'); state.openPur = state.openPur === id ? null : id; render(); });
+    });
+    box.querySelectorAll('[data-pur-edit]').forEach(function (el) {
+      el.addEventListener('click', function () {
+        openPurchaseModal(state.data.purchases.find(function (x) { return x.id === el.getAttribute('data-pur-edit'); }));
+      });
+    });
+    box.querySelectorAll('[data-product]').forEach(function (el) {
+      el.addEventListener('click', function () { goProduct(el.getAttribute('data-product')); });
+    });
     box.querySelectorAll('[data-pur-recv]').forEach(function (el) {
       el.addEventListener('click', function () { openReceiveModal(el.getAttribute('data-pur-recv')); });
     });
@@ -4569,7 +4757,7 @@
 
     // Pie con logo + versión
     html += '<div class="ajustes-footer"><img src="assets/jgm-logo.png" alt="JGM SERVICIOS">' +
-      '<span>Gestor de clientes, cobros y stock · v0.2.3</span></div>';
+      '<span>Gestor de clientes, cobros y stock · v0.2.4</span></div>';
 
     box.innerHTML = html;
 
@@ -4855,6 +5043,9 @@
   purModalEl.addEventListener('click', function (e) { if (e.target === purModalEl) closePurchaseModal(); });
   document.getElementById('buf-cancel').addEventListener('click', closePurchaseModal);
   document.getElementById('buf-save').addEventListener('click', submitPurchase);
+  moneyInput(document.getElementById('buf-total'));
+  clearErrOnInput(['buf-total', 'buf-paid', 'buf-items'], 'buf-err');
+  document.getElementById('buf-items').addEventListener('input', function () { buForm.shortOk = false; });
   document.getElementById('buf-import').addEventListener('click', function () { buForm.type = 'import'; renderPurchaseForm(); });
   document.getElementById('buf-local').addEventListener('click', function () { buForm.type = 'local'; renderPurchaseForm(); });
   document.getElementById('buf-add-item').addEventListener('click', function () {
@@ -4881,7 +5072,14 @@
   adjModalEl.addEventListener('click', function (e) { if (e.target === adjModalEl) closeAdjustModal(); });
   document.getElementById('ajf-cancel').addEventListener('click', closeAdjustModal);
   document.getElementById('ajf-save').addEventListener('click', submitAdjust);
-  clearErrOnInput(['ajf-qty', 'ajf-reason'], 'ajf-err');
+  [['ajf-m-loss', 'loss'], ['ajf-m-initial', 'initial'], ['ajf-m-count', 'count']].forEach(function (x) {
+    document.getElementById(x[0]).addEventListener('click', function () { ajForm.mode = x[1]; renderAdjustForm(); });
+  });
+  document.getElementById('ajf-real').addEventListener('click', function () { ajForm.est = false; renderAdjustForm(); });
+  document.getElementById('ajf-est').addEventListener('click', function () { ajForm.est = true; renderAdjustForm(); });
+  document.getElementById('ajf-qty').addEventListener('input', renderAdjustForm);
+  moneyInput(document.getElementById('ajf-cost'));
+  clearErrOnInput(['ajf-cost', 'ajf-reason'], 'ajf-err');
 
   // modal posponer / fijar fecha
   postModalEl.addEventListener('click', function (e) { if (e.target === postModalEl) closePostModal(); });
