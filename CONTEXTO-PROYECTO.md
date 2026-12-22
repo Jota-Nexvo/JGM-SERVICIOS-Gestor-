@@ -631,7 +631,7 @@ qué costo y qué ganancia dejó.
 aprobación antes de seguir.**
 
 - [x] **1. Corrección de errores** (v0.2.1)
-- [ ] **2. Ficha del producto**: pestañas Resumen / Salidas / Movimientos
+- [x] **2. Ficha del producto** (v0.2.2): pestañas Resumen / Salidas / Movimientos
       (kardex con saldo) y ficha técnica. `productMovements(id)` es la única
       fuente. Lo que no cuadre se muestra como «Diferencia sin registro».
 - [ ] **3. Ventas y precios**: precio revendedor, «con instalación», editar
@@ -683,3 +683,22 @@ aprobación antes de seguir.**
 - Las mermas de la ficha usan `adjusts[].cost`, igual que Finanzas.
 - El `toast` queda por encima de los modales (antes los tapaba).
 - Cache del service worker → `jgm-gestor-v9`.
+
+### Etapa 2 — ficha del producto
+
+- `productMovements(id)`: única fuente de entradas y salidas (compras recibidas,
+  ventas, productos en trabajos y mermas). Devuelve los movimientos con saldo y
+  los totales. El saldo va desde el stock actual hacia atrás; `diff` es lo que no
+  tiene registro. **Las etapas siguientes tienen que sumar ahí sus movimientos.**
+- `renderProducto()` arma la cabecera y las pestañas (`state.prodTab`):
+  `prodResumenHtml`, `prodSalidasHtml` y `prodMovsHtml`.
+- La ganancia es de lo vendido, sin mano de obra, gastos ni mermas. Las unidades
+  con costo 0 se avisan. Un producto dentro de un trabajo cuenta como instalado,
+  y la deuda que se muestra es la del trabajo (o la venta) entero.
+- Ficha técnica opcional en `products[].spec`: `brand, model, hp, volt, phase,
+  diam, flow, head` (texto; la unidad se agrega sola si es un número).
+- `goClient(id, { productId })` recuerda de qué producto se vino
+  (`state.clientFrom`): «Volver» y «atrás» regresan a la misma pestaña.
+- Corregido en `histConsume()`: `go(-n)` dispara un solo `popstate`. Antes, tras
+  saltar dos pantallas, el siguiente «atrás» no hacía nada.
+- Cache del service worker → `jgm-gestor-v10`.

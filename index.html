@@ -505,9 +505,50 @@
             </div>
             <div></div>
           </div>
+          <details class="spec-box" id="prf-spec">
+            <summary>Ficha técnica (opcional)</summary>
+            <div class="grid-2">
+              <div>
+                <div class="field-label">Marca</div>
+                <input id="prf-sp-brand" type="text" autocomplete="off" maxlength="40" placeholder="Ej.: Pedrollo">
+              </div>
+              <div>
+                <div class="field-label">Modelo</div>
+                <input id="prf-sp-model" type="text" autocomplete="off" maxlength="40" placeholder="Ej.: 4SR">
+              </div>
+              <div>
+                <div class="field-label">Potencia (HP)</div>
+                <input id="prf-sp-hp" type="text" autocomplete="off" maxlength="40" placeholder="1.5">
+              </div>
+              <div>
+                <div class="field-label">Voltaje (V)</div>
+                <input id="prf-sp-volt" type="text" autocomplete="off" maxlength="40" placeholder="220">
+              </div>
+              <div>
+                <div class="field-label">Fase</div>
+                <select id="prf-sp-phase">
+                  <option value="">—</option>
+                  <option>Monofásico</option>
+                  <option>Trifásico</option>
+                </select>
+              </div>
+              <div>
+                <div class="field-label">Diámetro (pulgadas)</div>
+                <input id="prf-sp-diam" type="text" autocomplete="off" maxlength="40" placeholder="4">
+              </div>
+              <div>
+                <div class="field-label">Caudal (L/h)</div>
+                <input id="prf-sp-flow" type="text" autocomplete="off" maxlength="40" placeholder="5.000">
+              </div>
+              <div>
+                <div class="field-label">Altura máxima (m)</div>
+                <input id="prf-sp-head" type="text" autocomplete="off" maxlength="40" placeholder="80">
+              </div>
+            </div>
+          </details>
           <div>
             <div class="field-label">Notas</div>
-            <textarea id="prf-notes" class="ta-sm" placeholder="Modelo, medidas, proveedor…"></textarea>
+            <textarea id="prf-notes" class="ta-sm" placeholder="Proveedor, detalles…"></textarea>
           </div>
           <div class="set-hint">El stock y el costo no se cargan acá: entran solos con las <b>compras</b> (y bajan con ventas y ajustes).</div>
           <div class="form-err" id="prf-err" hidden></div>

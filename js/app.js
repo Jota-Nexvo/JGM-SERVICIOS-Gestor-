@@ -457,12 +457,13 @@
     n = n || 1;
     n = Math.min(n, histDepth);
     if (n <= 0) return;
-    histIgnore += n;
+    histIgnore++; // go(-n) dispara un solo popstate, aunque retroceda varios
     histDepth -= n;
-    try { history.go(-n); } catch (e) { histIgnore -= n; }
+    try { history.go(-n); } catch (e) { histIgnore--; }
   }
   function viewDepthOf(v) {
     if (v === 'inicio') return 0;
+    if (v === 'cliente' && state.clientFrom) return 3; // se entró desde un producto
     if (v === 'cliente' || v === 'regmes' || v === 'gastos' || v === 'producto' || v === 'compras') return 2;
     if (v === 'personal') return 3; // se entra desde Gastos
     return 1;
@@ -520,7 +521,9 @@
     render();
     window.scrollTo(0, 0);
   }
-  function goClient(id) {
+  // from: { productId } si se entró desde la ficha de un producto, para volver ahí
+  function goClient(id, from) {
+    state.clientFrom = from || (state.view === 'cliente' && state.clientId === id ? state.clientFrom : null);
     syncViewHistory('cliente');
     state.view = 'cliente';
     state.clientId = id;
@@ -537,9 +540,10 @@
     render();
     window.scrollTo(0, 0);
   }
-  function goProduct(id) {
+  function goProduct(id, tab) {
     syncViewHistory('producto');
     state.view = 'producto';
+    if (state.productId !== id || !tab) state.prodTab = tab || 'resumen';
     state.productId = id;
     state.confirmKey = null;
     render();
@@ -1466,6 +1470,81 @@
     toast('Producto archivado. Su historial se conserva.');
   }
   function productById(id) { return (state.data.products || []).find(function (x) { return x.id === id; }); }
+  function clientName(cid) {
+    var c = (state.data.clients || []).find(function (x) { return x.id === cid; });
+    return c ? c.name : '(cliente eliminado)';
+  }
+  // Única fuente de entradas y salidas de un producto (ficha e informes).
+  // moves: del más viejo al más nuevo, con saldo. El saldo se calcula desde el
+  // stock actual hacia atrás; lo que no cuadra queda en `diff` (sin registro).
+  function productMovements(id) {
+    var p = productById(id);
+    var moves = [], transit = 0, lastBuy = null;
+    (state.data.purchases || []).forEach(function (b) {
+      (b.items || []).forEach(function (it) {
+        if (it.productId !== id) return;
+        var qty = Number(it.qty) || 0;
+        if (b.status !== 'received') { transit += qty; return; }
+        var date = b.receivedDate || b.paidDate || '';
+        moves.push({ kind: 'buy', date: date, order: 0, delta: qty, qty: qty, cost: Number(it.unitCost) || 0, type: b.type, note: b.note || '' });
+        if (!lastBuy || date >= lastBuy.date) lastBuy = { date: date, cost: Number(it.unitCost) || 0, qty: qty };
+      });
+    });
+    var sell = function (doc, via) {
+      (doc.items || []).forEach(function (it) {
+        if (it.productId !== id) return;
+        var qty = Number(it.qty) || 0;
+        var price = Number(it.unitPrice) || 0, cost = Number(it.unitCost) || 0;
+        moves.push({
+          kind: 'sale', via: via, docId: doc.id, clientId: doc.clientId, date: doc.date || '', order: 1,
+          delta: -qty, qty: qty, price: price, cost: cost, total: qty * price, profit: qty * (price - cost),
+          credit: !!doc.credit, debt: via === 'job' ? jobBalance(doc) : saleBalance(doc),
+          whole: via === 'sale' && doc.items.length === 1, // la deuda es solo de este producto
+          installed: via === 'job', desc: via === 'job' ? (doc.desc || '') : '',
+          warranty: warrantyInfo(doc.date, it.warrantyMonths)
+        });
+      });
+    };
+    (state.data.sales || []).forEach(function (s) { sell(s, 'sale'); });
+    (state.data.jobs || []).forEach(function (j) { sell(j, 'job'); });
+    ((p && p.adjusts) || []).forEach(function (a) {
+      var qty = Number(a.qty) || 0;
+      moves.push({ kind: 'adjust', date: a.date || '', order: 2, delta: -qty, qty: qty, reason: a.reason || '', cost: a.cost != null ? Number(a.cost) : (Number(p.cost) || 0) });
+    });
+    moves.forEach(function (m, i) { m.i = i; });
+    moves.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.order - b.order) || (a.i - b.i); });
+    var bal = p ? Number(p.stock) || 0 : 0;
+    for (var i = moves.length - 1; i >= 0; i--) { moves[i].balance = bal; bal -= moves[i].delta; }
+
+    var sales = moves.filter(function (m) { return m.kind === 'sale'; });
+    var sum = function (list, k) { return list.reduce(function (a, m) { return a + m[k]; }, 0); };
+    var prices = sales.map(function (m) { return m.price; });
+    var out = sum(sales, 'qty'), revenue = sum(sales, 'total'), profit = sum(sales, 'profit');
+    return {
+      moves: moves, sales: sales, transit: transit, lastBuy: lastBuy, diff: bal,
+      entered: sum(moves.filter(function (m) { return m.kind === 'buy'; }), 'qty'),
+      out: out, lost: sum(moves.filter(function (m) { return m.kind === 'adjust'; }), 'qty'),
+      revenue: revenue, profit: profit, costOut: revenue - profit,
+      noCost: sum(sales.filter(function (m) { return !m.cost; }), 'qty'),
+      margin: revenue > 0 ? Math.round(profit / revenue * 100) : 0,
+      avg: out ? revenue / out : 0,
+      max: prices.length ? Math.max.apply(null, prices) : 0,
+      min: prices.length ? Math.min.apply(null, prices) : 0,
+      last: sales.length ? sales[sales.length - 1] : null
+    };
+  }
+  // Datos técnicos opcionales: [clave, etiqueta, unidad si se cargó solo el número]
+  var SPEC_FIELDS = [
+    ['brand', 'Marca', ''], ['model', 'Modelo', ''], ['hp', 'Potencia', ' HP'], ['volt', 'Voltaje', ' V'], ['phase', 'Fase', ''],
+    ['diam', 'Diámetro', '"'], ['flow', 'Caudal', ' L/h'], ['head', 'Altura máxima', ' m']
+  ];
+  function specRows(p) {
+    var sp = p.spec || {};
+    return SPEC_FIELDS.filter(function (f) { return (sp[f[0]] || '').trim(); }).map(function (f) {
+      var v = sp[f[0]].trim();
+      return [f[1], /^[\d.,\s\/-]+$/.test(v) ? v + f[2] : v];
+    });
+  }
   function lowStockProducts() {
     return activeProducts().filter(function (p) {
       return (Number(p.minStock) || 0) > 0 && (Number(p.stock) || 0) <= (Number(p.minStock) || 0);
@@ -1521,6 +1600,9 @@
     document.getElementById('prf-minprice').value = p && p.minPrice ? dots(p.minPrice) : '';
     document.getElementById('prf-min').value = p ? String(p.minStock || 0) : '1';
     document.getElementById('prf-notes').value = p ? (p.notes || '') : '';
+    var sp = (p && p.spec) || {};
+    SPEC_FIELDS.forEach(function (f) { document.getElementById('prf-sp-' + f[0]).value = sp[f[0]] || ''; });
+    document.getElementById('prf-spec').open = !!(p && specRows(p).length);
     var err = document.getElementById('prf-err');
     err.hidden = true;
     err.textContent = '';
@@ -1542,15 +1624,20 @@
     var minPrice = parseMoney(document.getElementById('prf-minprice').value);
     var minStock = Math.max(0, Math.min(999, Number(document.getElementById('prf-min').value) || 0));
     var notes = document.getElementById('prf-notes').value;
+    var spec = {};
+    SPEC_FIELDS.forEach(function (f) {
+      var v = document.getElementById('prf-sp-' + f[0]).value.trim();
+      if (v) spec[f[0]] = v;
+    });
     var isNew = !prForm.id;
     var newId = null;
     mutate(function (d) {
       if (prForm.id) {
         var p = d.products.find(function (x) { return x.id === prForm.id; });
-        if (p) { p.name = name; p.category = prForm.category; p.price = price; p.minPrice = minPrice; p.minStock = minStock; p.notes = notes; }
+        if (p) { p.name = name; p.category = prForm.category; p.price = price; p.minPrice = minPrice; p.minStock = minStock; p.notes = notes; p.spec = spec; }
       } else {
         newId = uid();
-        d.products.push({ id: newId, name: name, category: prForm.category, notes: notes, photos: [], cost: 0, price: price, minPrice: minPrice, stock: 0, minStock: minStock, adjusts: [] });
+        d.products.push({ id: newId, name: name, category: prForm.category, notes: notes, spec: spec, photos: [], cost: 0, price: price, minPrice: minPrice, stock: 0, minStock: minStock, adjusts: [] });
       }
     });
     if (isNew && newId) {
@@ -2541,7 +2628,10 @@
 
     box.innerHTML = html;
 
-    box.querySelector('.js-back').addEventListener('click', function () { go('clientes'); });
+    box.querySelector('.js-back').addEventListener('click', function () {
+      if (state.clientFrom && productById(state.clientFrom.productId)) goProduct(state.clientFrom.productId, state.prodTab);
+      else go('clientes');
+    });
     box.querySelector('.js-edit-client').addEventListener('click', function () { openClientModal(c); });
     box.querySelectorAll('[data-loc-gps]').forEach(function (el) {
       el.addEventListener('click', function () { captureLocation(el.getAttribute('data-loc-gps')); });
@@ -3651,6 +3741,151 @@
   }
 
   // ===== Render: ficha de producto =====
+  function statHtml(cap, val, cls) {
+    return '<div class="prod-stat"><span class="prod-stat-cap">' + esc(cap) + '</span><span class="prod-stat-val ' + (cls || '') + '">' + esc(val) + '</span></div>';
+  }
+  function kvHtml(rows) {
+    return '<div class="kv">' + rows.map(function (x) {
+      return '<div class="kv-row"><span>' + esc(x[0]) + '</span><b class="' + (x[2] || '') + '">' + esc(x[1]) + '</b></div>';
+    }).join('') + '</div>';
+  }
+  function unidades(n) { return n + (Math.abs(n) === 1 ? ' unidad' : ' unidades'); }
+  // atributos para abrir el cliente al tocar (si todavía existe)
+  function openCliAttr(cid) {
+    return state.data.clients.some(function (c) { return c.id === cid; }) ? ' data-pcli="' + esc(cid) + '"' : ' disabled';
+  }
+  function diffNoteHtml(mv) {
+    if (!mv.diff) return '';
+    return '<div class="diff-note">⚠ Diferencia sin registro: ' + esc((mv.diff > 0 ? 'hay ' : 'faltan ') + unidades(Math.abs(mv.diff)) +
+      (mv.diff > 0 ? ' en stock sin una entrada que lo explique.' : ' según lo registrado.')) + '</div>';
+  }
+  function prodResumenHtml(p, mv) {
+    var stock = Number(p.stock) || 0;
+    var html = '<div class="prod-stats prod-stats-3">' +
+      statHtml('Entraron', String(mv.entered)) + statHtml('Salieron', String(mv.out), 'blue') + statHtml('Mermas', String(mv.lost), mv.lost ? 'red' : '') +
+      statHtml('En stock', String(stock), stock <= 0 ? 'red' : '') + statHtml('En viaje', String(mv.transit)) + statHtml('Al costo', mill(stock * (Number(p.cost) || 0))) + '</div>';
+    html += diffNoteHtml(mv);
+
+    html += '<div class="panel"><div class="panel-label">Resultado de lo vendido</div>';
+    if (mv.sales.length) {
+      html += kvHtml([
+        ['Vendido', fmtG(mv.revenue), 'blue'],
+        ['Costo', '− ' + fmtG(mv.costOut)],
+        ['Ganancia', fmtGS(mv.profit) + ' · ' + mv.margin + '%', mv.profit < 0 ? 'red' : 'green']
+      ]);
+      if (mv.noCost) html += '<div class="diff-note in">⚠ ' + esc(unidades(mv.noCost)) + ' sin costo cargado: la ganancia real es menor.</div>';
+      html += '<div class="kv-foot">Sin mano de obra, gastos ni mermas.</div>';
+    } else html += '<div class="panel-empty">Todavía no vendiste este producto.</div>';
+    html += '</div>';
+
+    var rows = [['Precio de lista', p.price ? fmtG(p.price) : '—'], ['Mínimo', p.minPrice ? fmtG(p.minPrice) : '—']];
+    if (mv.sales.length) rows = rows.concat([
+      ['Último vendido', fmtG(mv.last.price)], ['Promedio vendido', fmtG(mv.avg)],
+      ['Más alto', fmtG(mv.max)], ['Más bajo', fmtG(mv.min), p.minPrice && mv.min < p.minPrice ? 'red' : '']
+    ]);
+    html += '<div class="panel"><div class="panel-label">Precios por unidad</div>' + kvHtml(rows) + '</div>';
+
+    var crows = [['Costo promedio', p.cost ? fmtG(p.cost) : '—']];
+    if (mv.lastBuy) crows.push(['Última compra', dd(mv.lastBuy.date) + ' · ' + fmtG(mv.lastBuy.cost)]);
+    if (mv.last) crows.push(['Última venta', dd(mv.last.date) + ' · ' + fmtG(mv.last.price)]);
+    html += '<div class="panel"><div class="panel-label">Costos y fechas</div>' + kvHtml(crows) + '</div>';
+
+    var actives = mv.sales.filter(function (x) { return x.warranty && x.warranty.active; })
+      .sort(function (a, b) { return a.warranty.until < b.warranty.until ? -1 : 1; });
+    if (actives.length) {
+      html += '<div class="panel"><div class="panel-label">🛡 Garantías vigentes · ' + actives.reduce(function (a, x) { return a + x.qty; }, 0) + '</div><div class="regd-list">' +
+        actives.map(function (x) {
+          return '<button type="button" class="regd-row tap mv-row"' + openCliAttr(x.clientId) + '><span class="regd-main">' +
+            '<span class="regd-name">' + esc(clientName(x.clientId) + (x.qty > 1 ? ' × ' + x.qty : '')) + '</span>' +
+            '<span class="regd-sub">' + esc('Vendido ' + dd(x.date)) + '</span></span>' +
+            '<span class="warranty-chip ok" style="margin:0;">hasta ' + esc(dd(x.warranty.until)) + '</span></button>';
+        }).join('') + '</div></div>';
+    }
+
+    var specs = specRows(p);
+    html += '<div class="panel"><div class="panel-label">Ficha técnica</div>' +
+      (specs.length ? kvHtml(specs) : '<div class="panel-empty">Sin datos. Se cargan con «Editar».</div>') + '</div>';
+
+    html += '<div class="info-card"><div class="job-detail-label">Fotos</div><div class="photo-grid">';
+    (p.photos || []).forEach(function (ph, i) {
+      var src = state.photoCache[ph.id] || PIXEL;
+      html += '<img class="photo-thumb" alt="Foto del producto" src="' + esc(src) + '" data-ph-open="prod:' + esc(p.id) + ':' + i + '">';
+    });
+    html += '<div class="photo-add" data-ph-add="prod:' + esc(p.id) + '">' +
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/></svg>' +
+      '<span>Agregar</span></div></div></div>';
+    return html + '<button type="button" class="btn-ghost-danger btn-full js-adjust">Ajustar stock (rotura / pérdida)</button>';
+  }
+  function prodSalidasHtml(mv) {
+    if (!mv.sales.length) return '<div class="dashed-card">Todavía no vendiste este producto.</div>';
+    var by = {}, ids = [];
+    mv.sales.forEach(function (m) {
+      if (!by[m.clientId]) { by[m.clientId] = { qty: 0, total: 0, profit: 0 }; ids.push(m.clientId); }
+      var c = by[m.clientId];
+      c.qty += m.qty; c.total += m.total; c.profit += m.profit;
+    });
+    ids.sort(function (a, b) { return by[b].qty - by[a].qty || by[b].total - by[a].total; });
+    var html = '<div class="panel"><div class="panel-label">Quién lo compró · ' + ids.length + '</div><div class="regd-list">' +
+      ids.map(function (cid) {
+        var c = by[cid];
+        return '<button type="button" class="regd-row tap mv-row"' + openCliAttr(cid) + '><span class="regd-main">' +
+          '<span class="regd-name">' + esc(clientName(cid)) + '</span>' +
+          '<span class="regd-sub">' + esc(unidades(c.qty) + ' · ganancia ' + fmtGS(c.profit)) + '</span></span>' +
+          '<span class="regd-amt mono blue">' + esc(fmtG(c.total)) + '</span></button>';
+      }).join('') + '</div></div>';
+
+    html += '<div class="section-label">Salidas por fecha</div>';
+    html += mv.sales.slice().reverse().map(function (m) {
+      var chips = '<span class="regd-chip ' + (m.credit ? 'cred">Crédito' : 'cont">Contado') + '</span>';
+      if (m.installed) chips += '<span class="regd-chip inst">🔧 Instalado</span>';
+      if (m.debt > 0) chips += '<span class="regd-chip debe">' + esc((m.whole ? 'Debe ' : m.via === 'job' ? 'Trabajo entero: debe ' : 'Venta entera: debe ') + fmtG(m.debt)) + '</span>';
+      else if (m.credit) chips += '<span class="regd-chip cont">Pagado</span>';
+      return '<button type="button" class="out-card"' + openCliAttr(m.clientId) + '>' +
+        '<span class="out-top"><b>' + esc(clientName(m.clientId)) + '</b><span>' + esc(dd(m.date)) + '</span></span>' +
+        '<span class="out-line">' + esc((m.via === 'job' ? 'En trabajo' + (m.desc ? ': ' + m.desc : '') : 'Venta directa')) + '</span>' +
+        '<span class="out-nums">' +
+        '<span><i>Precio</i>' + esc((m.qty > 1 ? m.qty + ' × ' : '') + fmtG(m.price)) + '</span>' +
+        '<span><i>Costo</i>' + esc(m.cost ? (m.qty > 1 ? m.qty + ' × ' : '') + fmtG(m.cost) : 'sin cargar') + '</span>' +
+        '<span><i>Total</i><b class="blue">' + esc(fmtG(m.total)) + '</b></span>' +
+        '<span><i>Ganancia</i><b class="' + (m.profit < 0 ? 'red' : 'green') + '">' + esc(m.cost ? fmtGS(m.profit) : '—') + '</b></span></span>' +
+        '<span class="out-chips">' + chips + '</span>' +
+        (m.warranty ? '<span class="warranty-chip ' + (m.warranty.active ? 'ok">🛡 Garantía hasta ' : 'off">Garantía vencida el ') + esc(dd(m.warranty.until)) + '</span>' : '') +
+        '</button>';
+    }).join('');
+    return html;
+  }
+  function prodMovsHtml(mv) {
+    if (!mv.moves.length && !mv.diff) return '<div class="dashed-card">Sin movimientos todavía. El stock entra con las compras.</div>';
+    var html = '<div class="panel"><div class="panel-label">Entradas y salidas</div>' +
+      '<div class="mv-head"><span>Motivo</span><span>Cant.</span><span>Saldo</span></div><div class="regd-list">';
+    html += mv.moves.slice().reverse().map(function (m) {
+      var name, sub;
+      if (m.kind === 'buy') {
+        name = m.type === 'import' ? 'Importación' : 'Compra local';
+        sub = 'Costo ' + fmtG(m.cost) + ' c/u';
+      } else if (m.kind === 'sale') {
+        name = clientName(m.clientId);
+        sub = (m.via === 'job' ? 'Trabajo' : 'Venta') + ' · ' + fmtG(m.price) + ' c/u';
+      } else {
+        name = 'Rotura o pérdida';
+        sub = m.reason;
+      }
+      var inner = '<span class="regd-main"><span class="regd-name">' + esc(name) + '</span>' +
+        '<span class="regd-sub">' + esc(dd(m.date) + (sub ? ' · ' + sub : '')) + '</span></span>' +
+        '<span class="mv-qty ' + (m.delta > 0 ? 'in' : 'out') + '">' + (m.delta > 0 ? '+' : '−') + m.qty + '</span>' +
+        '<span class="mv-bal' + (m.balance < 0 ? ' red' : '') + '">' + String(m.balance).replace('-', '−') + '</span>';
+      return m.kind === 'sale' ? '<button type="button" class="regd-row tap mv-row"' + openCliAttr(m.clientId) + '>' + inner + '</button>'
+        : '<div class="regd-row mv-row">' + inner + '</div>';
+    }).join('');
+    if (mv.diff) {
+      html += '<div class="regd-row mv-row"><span class="regd-main"><span class="regd-name">Diferencia sin registro</span>' +
+        '<span class="regd-sub">Antes del primer movimiento</span></span>' +
+        '<span class="mv-qty warn">' + (mv.diff > 0 ? '+' : '−') + Math.abs(mv.diff) + '</span><span class="mv-bal">' + String(mv.diff).replace('-', '−') + '</span></div>';
+    }
+    html += '</div></div>';
+    if (mv.transit) html += '<div class="arch-note">Además hay ' + esc(unidades(mv.transit)) + ' en viaje: se suman cuando lleguen.</div>';
+    return html;
+  }
   function renderProducto() {
     var box = document.getElementById('producto-content');
     var p = productById(state.productId);
@@ -3668,108 +3903,22 @@
         : '<button type="button" class="btn-danger-outline js-del-product">' + esc(delLabel) + '</button>') + '</div>';
     if (p.archived) html += '<div class="arch-note">Producto archivado: no aparece en Stock ni al vender, pero su historial se conserva.</div>';
 
+    var mv = productMovements(p.id);
+    var tab = state.prodTab || 'resumen';
     html += '<div class="info-card"><div class="info-card-top">' +
       '<div class="info-main"><div class="info-name">' + esc(p.name) + '</div>' +
-      '<div class="info-meta"><span class="prod-cat">' + esc(p.category || 'Otro') + '</span></div></div></div>' +
+      '<div class="info-meta"><span class="prod-cat">' + esc(p.category || 'Otro') + '</span></div></div>' +
+      '<div class="prod-right"><div class="prod-stock' + (low || stock <= 0 ? ' low' : '') + '">' + stock + '</div><div class="prod-stock-cap">en stock</div></div></div>' +
       ((p.notes || '').trim() ? '<div class="notes-box">' + esc(p.notes) + '</div>' : '') + '</div>';
-
-    html += '<div class="prod-stats">' +
-      '<div class="prod-stat"><span class="prod-stat-cap">En stock</span><span class="prod-stat-val' + (low ? ' red' : '') + '">' + stock + '</span></div>' +
-      '<div class="prod-stat"><span class="prod-stat-cap">Costo c/u</span><span class="prod-stat-val mono">' + esc(fmtG(p.cost)) + '</span></div>' +
-      '<div class="prod-stat"><span class="prod-stat-cap">Venta c/u</span><span class="prod-stat-val mono">' + esc(fmtG(p.price)) + '</span></div>' +
-      '<div class="prod-stat"><span class="prod-stat-cap">En stock (₲)</span><span class="prod-stat-val mono">' + esc(fmtG(stock * (Number(p.cost) || 0))) + '</span></div>' +
-      '</div>';
     if (low) html += '<div class="lowstock-banner"><span>⚠ Stock bajo (avisar cuando queden ≤ ' + esc(String(p.minStock)) + ').</span></div>';
 
-    // fotos del producto
-    html += '<div class="info-card"><div class="job-detail-label">Fotos</div><div class="photo-grid">';
-    (p.photos || []).forEach(function (ph, i) {
-      var src = state.photoCache[ph.id] || PIXEL;
-      html += '<img class="photo-thumb" alt="Foto del producto" src="' + esc(src) + '" data-ph-open="prod:' + esc(p.id) + ':' + i + '">';
-    });
-    html += '<div class="photo-add" data-ph-add="prod:' + esc(p.id) + '">' +
-      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/></svg>' +
-      '<span>Agregar</span></div></div></div>';
+    if (stock > 0) html += '<button type="button" class="btn-big-sale js-sell-product">🛒 Vender este producto</button>';
 
-    if (stock > 0) {
-      html += '<button type="button" class="btn-big-sale js-sell-product">🛒 Vender este producto</button>';
-    }
-    html += '<button type="button" class="btn-ghost-danger btn-full js-adjust">Ajustar stock (rotura / pérdida)</button>';
-
-    // historial: ventas de este producto (ventas directas + dentro de trabajos)
-    var sold = [];
-    var cName = function (cid) {
-      var cc = state.data.clients.find(function (x) { return x.id === cid; });
-      return cc ? cc.name : '(cliente eliminado)';
-    };
-    (state.data.sales || []).forEach(function (s) {
-      (s.items || []).forEach(function (it) {
-        if (it.productId === p.id) sold.push({ date: s.date, clientId: s.clientId, qty: it.qty, unitPrice: it.unitPrice, warrantyMonths: it.warrantyMonths, via: 'Venta' });
-      });
-    });
-    (state.data.jobs || []).forEach(function (j) {
-      (j.items || []).forEach(function (it) {
-        if (it.productId === p.id) sold.push({ date: j.date, clientId: j.clientId, qty: it.qty, unitPrice: it.unitPrice, warrantyMonths: it.warrantyMonths, via: 'Trabajo' });
-      });
-    });
-    sold.sort(function (a, b) { return (a.date || '') < (b.date || '') ? 1 : -1; });
-    var actives = sold.map(function (x) { return { x: x, w: warrantyInfo(x.date, x.warrantyMonths) }; })
-      .filter(function (y) { return y.w && y.w.active; });
-    if (actives.length) {
-      html += '<div class="panel"><div class="panel-label">🛡 Garantías vigentes · ' + actives.length + '</div><div class="regd-list">' +
-        actives.map(function (y) {
-          return '<div class="regd-row"><div class="regd-main">' +
-            '<div class="regd-name">' + esc(cName(y.x.clientId)) + '</div>' +
-            '<div class="regd-sub">' + esc('Vendido ' + dd(y.x.date) + ' · vence ' + dd(y.w.until)) + '</div></div>' +
-            '<span class="warranty-chip ok" style="margin:0;">vigente</span></div>';
-        }).join('') + '</div></div>';
-    }
-    if (sold.length) {
-      html += '<div class="panel"><div class="panel-label">Ventas de este producto · ' + sold.length + '</div><div class="regd-list">' +
-        sold.map(function (x) {
-          return '<div class="regd-row"><div class="regd-main">' +
-            '<div class="regd-name">' + esc(cName(x.clientId)) + '</div>' +
-            '<div class="regd-sub">' + esc(x.via + ' · ' + dd(x.date) + (x.qty > 1 ? ' · ×' + x.qty : '')) + '</div></div>' +
-            '<span class="regd-amt mono blue">' + esc(fmtG((Number(x.qty) || 0) * (Number(x.unitPrice) || 0))) + '</span></div>';
-        }).join('') + '</div></div>';
-    }
-
-    // historial: compras de este producto
-    var buys = [];
-    (state.data.purchases || []).forEach(function (b) {
-      (b.items || []).forEach(function (it) {
-        if (it.productId === p.id) buys.push({ b: b, it: it });
-      });
-    });
-    buys.sort(function (x, y) { return (x.b.paidDate || '') < (y.b.paidDate || '') ? 1 : -1; });
-    html += '<div class="panel"><div class="panel-label">Compras de este producto · ' + buys.length + '</div>';
-    if (buys.length) {
-      html += '<div class="regd-list">' + buys.map(function (x) {
-        var pending = x.b.status === 'paid';
-        var sub = pending
-          ? 'En viaje · pedido ' + dd(x.b.paidDate)
-          : 'Llegó ' + dd(x.b.receivedDate) + ' · costo real ' + fmtG(x.it.unitCost) + ' c/u';
-        return '<div class="regd-row"><div class="regd-main">' +
-          '<div class="regd-name">' + esc(String(x.it.qty)) + ' unidades ' + (pending ? '· <span class="pend-chip">en viaje</span>' : '') + '</div>' +
-          '<div class="regd-sub">' + esc(sub) + '</div></div>' +
-          '<span class="regd-amt mono">' + esc(fmtG((Number(x.it.qty) || 0) * (pending ? (Number(x.it.unitBase) || 0) : (Number(x.it.unitCost) || 0)))) + '</span></div>';
+    html += '<div class="segmented seg-3" role="tablist">' +
+      [['resumen', 'Resumen'], ['salidas', 'Salidas · ' + mv.out], ['movs', 'Movimientos']].map(function (t) {
+        return '<div role="tab" tabindex="0" aria-selected="' + (tab === t[0]) + '" class="' + (tab === t[0] ? 'active' : '') + '" data-ptab="' + t[0] + '">' + esc(t[1]) + '</div>';
       }).join('') + '</div>';
-    } else {
-      html += '<div class="panel-empty">Todavía no registraste compras de este producto.</div>';
-    }
-    html += '</div>';
-
-    // historial: ajustes / mermas
-    var adjs = (p.adjusts || []).slice().sort(function (a, b) { return (a.date || '') < (b.date || '') ? 1 : -1; });
-    if (adjs.length) {
-      html += '<div class="panel"><div class="panel-label">Ajustes / mermas · ' + adjs.length + '</div><div class="regd-list">' +
-        adjs.map(function (a) {
-          return '<div class="regd-row"><div class="regd-main">' +
-            '<div class="regd-name">− ' + esc(String(a.qty)) + (a.qty === 1 ? ' unidad' : ' unidades') + '</div>' +
-            '<div class="regd-sub">' + esc((a.reason || '') + ' · ' + dd(a.date)) + '</div></div>' +
-            '<span class="regd-amt mono red">− ' + esc(fmtG((Number(a.qty) || 0) * (a.cost != null ? Number(a.cost) : (Number(p.cost) || 0)))) + '</span></div>';
-        }).join('') + '</div></div>';
-    }
+    html += tab === 'salidas' ? prodSalidasHtml(mv) : tab === 'movs' ? prodMovsHtml(mv) : prodResumenHtml(p, mv);
 
     box.innerHTML = html;
     box.querySelector('.js-back').addEventListener('click', function () { go('stock'); });
@@ -3785,7 +3934,16 @@
       setProductArchived(p.id, false);
       toast('Producto recuperado.');
     });
-    box.querySelector('.js-adjust').addEventListener('click', function () { openAdjustModal(p.id); });
+    var adjBtn = box.querySelector('.js-adjust');
+    if (adjBtn) adjBtn.addEventListener('click', function () { openAdjustModal(p.id); });
+    box.querySelectorAll('[data-ptab]').forEach(function (el) {
+      var pick = function () { state.prodTab = el.getAttribute('data-ptab'); state.confirmKey = null; render(); };
+      el.addEventListener('click', pick);
+      el.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+    });
+    box.querySelectorAll('[data-pcli]').forEach(function (el) {
+      el.addEventListener('click', function () { goClient(el.getAttribute('data-pcli'), { productId: p.id }); });
+    });
     var sellBtn = box.querySelector('.js-sell-product');
     if (sellBtn) sellBtn.addEventListener('click', function () { openSaleModal({ productId: p.id }); });
     box.querySelectorAll('[data-ph-add]').forEach(function (el) {
@@ -4254,7 +4412,7 @@
 
     // Pie con logo + versión
     html += '<div class="ajustes-footer"><img src="assets/jgm-logo.png" alt="JGM SERVICIOS">' +
-      '<span>Gestor de clientes, cobros y stock · v0.2.1</span></div>';
+      '<span>Gestor de clientes, cobros y stock · v0.2.2</span></div>';
 
     box.innerHTML = html;
 
@@ -4966,8 +5124,11 @@
     if (!saleModalEl.hidden) { saleModalEl.hidden = true; return; }
     // 3) retroceso de pantalla: ficha -> clientes -> inicio
     if (state.view === 'cliente') {
-      curViewDepth = 1;
-      state.view = 'clientes';
+      var backProd = state.clientFrom && productById(state.clientFrom.productId);
+      curViewDepth = backProd ? 2 : 1;
+      if (state.clientFrom && !backProd) histConsume(1);
+      state.view = backProd ? 'producto' : 'clientes';
+      state.clientFrom = null;
       state.confirmKey = null;
       render();
       window.scrollTo(0, 0);
